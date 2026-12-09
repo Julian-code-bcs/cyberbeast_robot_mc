@@ -8,7 +8,7 @@ Bare-metal C firmware (no RTOS) for a 3-phase FOC motor controller on the
 **Nations N32H473CE** (Cortex-M4). It is a fork/port of Ben Katz's mini-cheetah
 `motorcontrol` firmware (git remote `originG` = `github.com/bgkatz/motorcontrol`)
 onto the N32H47x standard-peripheral SDK. The team's fork lives at the `origin` remote,
-active branch `mit_h473`.
+active branch `CBA03_v4.2.89`.
 
 **This hardware has no DRV8323 gate driver, and the upstream DRV8323 support has been
 removed.** The DRV8323 SPI setup/control is commented out in `main.c`, and the power-stage
@@ -49,10 +49,14 @@ Two equivalent builds produce the same firmware:
   `make DEBUG=1` (-Og/-g3), `make size`, `make clean`, and `make flash` (J-Link; override
   with `JLINK_DEVICE`/`JLINK_IF`/`JLINK_SPEED`; `flash-pyocd` / `flash-openocd` also exist).
   `make check` 校验生成表/文档是否最新；`make hosttest` 在主机上跑 `prefs_codec`、
-  CAN codec、`motion_law`、`dual_gear`、`cogging_law`、`mtpa_law` 和
-  `endpoint_process()` 单测；
+  CAN codec、`motion_law`、`dual_gear`、`cogging_law`、`mtpa_law`、
+  `endpoint_process()` 和 **CANopen 集成测试**（`tools/test_canopen.c`：真实
+  CANopenNode + 生成的 OD + stub 驱动，验证 OD/CO_CONFIG 一致、启动心跳、SDO 读写、
+  NMT 走位、abort 码）单测；
   `make hosttest-py` 跑 `tools/test_mc_ep_can.py`（上位机 CAN 传输，python-can 的
-  virtual 总线，不需要硬件；需要 `pip install python-can`）；
+  virtual 总线，不需要硬件）+ `tools/canopen_test.py selftest`（CANopen/CiA 402
+  帧级自测：virtual 总线上放一台按固件行为写的假从站，走 NMT/SDO/PDO/状态机走位/
+  五种模式/故障复位，39 项断言；需要 `pip install python-can`）；
   `make hosttest-rmc` 跑 `tools/rmc/tests`（rmc 包的属性树/补全/backup 测试，
   需要 `pip install pytest python-can`）。
   ⚠ The startup vector table must match the device IRQ numbering — a mismatch silently
@@ -77,8 +81,9 @@ Two equivalent builds produce the same firmware:
 - Testing: `make check` (generated tables/docs are current) and `make hosttest`
   (`tools/test_{prefs_codec,can_cyberbeast,motion_law,stall_law,dual_gear,cogging,scope_law,endpoint_proto}.c`,
   no target hardware) are the only automated checks; `make hosttest-py`
-  (`tools/test_mc_ep_can.py`, needs `python-can`, fake device on a virtual bus)
-  covers the host tool's CAN transport; `make hosttest-rmc`
+  (`tools/test_mc_ep_can.py` + `tools/canopen_test.py selftest`, needs `python-can`,
+  fake devices on a virtual bus) covers the host tools' CAN transport and the
+  CANopen frame layer; `make hosttest-rmc`
   (`tools/rmc/tests`, needs `pytest`) covers the `rmc` package (proxy tree,
   tab completion, backup/restore, CLI parsing).
   Everything else is verified by a clean build + bench testing by the maintainer
@@ -87,6 +92,8 @@ Two equivalent builds produce the same firmware:
   loops over USB: `plain|csv|csp|timeout|sweep`; `tools/stall_test.py` drives the
   stall/jam protection over USB: `status|csv|csp|verify`; `tools/gear_test.py` verifies the dual-gear
   absolute position over USB CDC: `check|verify|powercycle|capture|zero|ratio`;
+  `tools/canopen_test.py` drives the CANopen (CiA 402) slave over slcan/PCAN:
+  `selftest|scan|pdo|timing|bus|fault|nmt|heartbeat|sdo-read|sdo-write|walk|fault-reset|csp|csv|cst|pp|pv`;
   `tools/blcan.py` drives the OpenBootloader over CAN for OTA: `sync|version|id|read|write|
   erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
   path is `rmc flash build/robot_mc.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
@@ -430,6 +437,15 @@ Invariants carried from upstream — keep them:
 - The commutation encoder is the only SPI user: it is read over **SPI1 + DMA2** from inside
   the ISR (`ps_sample` in `position_sensor.c`, which spin-waits on the DMA flags). Don't add
   SPI work to the main loop without accounting for that.
+- **CAN bus-off 必须软件恢复**：M_CAN(FDCAN) 在 bus-off 时硬件置 `CCCR.INIT` 就停在那里，
+  **不会**自己回总线。`can_tx_rx()` 每 25 us 调 `can_busoff_service()`（`can.c`），
+  10 ms 节流、有界等 INIT（32 次）后清掉。⚠ 不要写成上千次的忙等：它在
+  25 us 中断里，一次 bus-off 就会吃掉整拍（台架 `seg_can_max` 7187、`total_max` 11065）。
+  也不要用 `FDCAN_Stop()`：它会重写消息 RAM（滤波/缓冲）。
+  **同一个服务的第二件事是"持续错误被动 ⇒ 丢弃挂起发送"**（`TEC>127` 持续 200 ms
+  就置/清 `CCCR.INIT`）：自动重发在没有对端应答时永远重发同一帧，8 个 TX 槽占满后
+  `FDCAN_AddMsgToTxFifoQ()` 恒失败，SDO 应答/TPDO/心跳全部发不出去、只能等复位。
+  CAN 正常时 `TEC=0`，这段一次也不跑。
 - `fault_shutdown()` (in `n32h47x_48x_it.c`) must stay register-writes-only: gate drive off
   via the ATIM1 BKDT bits (never SPI, never assume the bus is usable).
 
@@ -581,6 +597,174 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   read the endpoint and encode/decode with the same value. It is not the achievable
   torque: `I_MAX*KT*GR` still caps the current loop (12 A × 0.0334 × 9 ≈ 3.6 N·m, 4 A
   ≈ 1.2 N·m), so a command above that just saturates `i_q` at `i_max`.
+
+## CANopen（CiA 301 / CiA 402）
+
+第三套 CAN 协议：`config.can_prot = 2`（与 legacy=0、CYBERBEAST=1 **互斥**，一次只有一张
+`can_protocol_t`）。节点号**复用 `config.can_id`**（1..127；0 或 >127 时 CANopen 不启动，
+启动横幅打印 `CANOPEN: init failed (code)`）。固定 Classic、采样点 87.5%（CiA 301 推荐），
+`can_baud > 1 M` 会被钳到 1 M。
+
+- **栈**：`third_party/CANopenNode/`（**v4.1**，`ac21407`，Apache-2.0，
+  `VENDOR.md` 记录了版本与编译清单）。**不要修改 vendored 文件**——所有适配只写在
+  `Core/Inc/CO_driver_target.h`（`CO_CONFIG_*` 裁剪 + 目标类型/临界区）、
+  `Core/Src/CO_driver_n32.c`（CAN 驱动）、`Core/Src/canopen_glue.c`（调度/协议表）。
+  这样升级 = 重新拷贝 + diff。
+- **裁剪**：开 NMT + 心跳 producer、EMCY（含 0x1003 历史）、SDO server（expedited +
+  segmented）、SYNC、4×RPDO/4×TPDO、`CO_CONFIG_PDO_OD_IO_ACCESS`（动态映射必需）；
+  关 SDO client、TIME、node guarding、心跳 consumer、LSS、LEDs、GFC、SRDO、ASCII
+  gateway、trace、OD storage。**`CO_CONFIG_LSS` 必须显式写 0**（`305/CO_LSS.h` 默认开）。
+- **内存**：`CO_USE_GLOBALS`（无堆）。实测（v4.1、`-O2`）：栈本体 ~11.2 KB text +
+  4.0 KB bss，驱动/调度/OD ~4.5 KB text + 0.9 KB data，整机 text+data 178 KB → 194 KB。
+- **上下文划分（不要破坏）**：台架实测（使能 1 rev/s + SYNC ~50 Hz）：`seg_fsm` 3.9 k 是
+  运动控制律本身，CAN 段每拍还有 ~2.2 k 的基础开销；两者都与 CANopen 的 SYNC 链无关。
+  所以 **CANopen 的东西尽量挪出 ISR**：
+  - 40 kHz ISR：`canopen_rx()` → `canopen_driver_rx()`（软件过滤），SYNC 帧到达当拍只做
+    `CO_process_SYNC → CO_process_RPDO`（`dt=0`，让 RPDO 的控制字/目标当拍进控制环）
+    + 置 `co_tpdo_pending`；**不调 `cia402_rt()`、不组包 TPDO**；
+  - `tick_25us`（`can_proto_tick()` 每拍调）→ 重置发送预算 + 排空排队帧；
+  - `tick_1ms` → `CO_process_SYNC/RPDO(1000 µs)`（SYNC 窗口监视记账）+
+    `CO_CANmodule_process()`；
+  - 主循环 `canopen_poll()` → **`cia402_rt()`**（状态机 + 发布实测值；内部 dt 用
+    `controller.loop_count` 的差值算，**对调用频率不敏感**）→ `CO_process_TPDO()`
+    （取 `co_tpdo_pending` 必须在临界区里）→ `CO_process()`（NMT、**SDO server**、
+    EMCY、心跳）+ `cia402_slow()`。
+  ⚠ 把 `cia402_rt()` / `CO_process_TPDO()` 放回 ISR 或 1 ms tick 会让 `total_max` 从
+  6327 涨到 7431（> 6000，等于每次 SYNC 丢一拍）——2026-12-09 台架实测。
+  ⚠ 发送缓冲不能沿用栈的指针：`CO_CANsend()` 排队时把载荷拷进驱动自己的
+  `co_tx_stage[]` 再从副本发。CANopenNode 的 `CO_TPDOsend()` **不检查 `bufferFull`**
+  就会用下一个快照覆写同一个 `CO_CANtx_t`，否则总线上会出现半旧半新的 TPDO。
+  **SDO 全程不进 ISR**；`CO_LOCK_OD` 在主线里屏蔽中断（只有几十条指令），在 ISR 里是
+  保存/恢复 PRIMASK 的几条指令。
+- **硬件滤波**：CANopen 模式只装一个"接受全部标准帧"的 mask 元素，COB-ID 判定在
+  `CO_driver_n32.c` 的软件过滤里（`useCANrxFilters = false`）。所以预操作阶段改 PDO
+  的 COB-ID **不需要重编消息 RAM**。
+- **发送预算**：`CO_CANsend()` 每拍最多 4 帧（`CANOPEN_TX_BUDGET`）；超预算的帧置
+  `bufferFull` 排队，由后续拍排空。不要改成"返回 `CO_ERROR_TX_OVERFLOW`"——那会让
+  栈报假错并触发 EMCY。
+- **对象字典**：唯一真源是 `canopen/od.json`，`make canopen` 生成
+  `Core/Inc/OD.h`、`Core/Src/OD.c`（CANopenNode v4 格式）**和 `canopen/robot_mc.eds`**
+  （CiA 306，主站组态用），三份都提交进仓库；`make check` 会校验是否过期。
+  `OD.c` 必须先 `#define OD_DEFINITION` 再包含 `301/CO_ODinterface.h`（生成器已处理），
+  并且包含 `user_config.h`（`ref` 条目的值直接落在固件参数上）。
+  PDO 映射白名单 = 条目上的 `pdo: tpdo|rpdo|both`（生成 `ODA_TPDO/ODA_RPDO`），映射到
+  其它对象时 CANopenNode 自动回 abort `0x06040041`。
+  条目有三种存储方式：默认（`OD_RAM` 成员）、`"ref": "VEL_GAIN"`（直接指向固件参数，
+  不占 RAM、不需要 glue）、`"io": true`（应用回调，生成 `OD_ext_Hxxxx`，由
+  `canopen_app.c` 用 `OD_extension_init()` 注册）。**`io` 条目读/写全部走回调**，
+  想保留原行为要在回调里调 `OD_readOriginal`/`OD_writeOriginal`。
+- **默认 PDO**（`od.json` 里已配好，主站不改映射即可跑）：
+  RPDO1/2/3/4 = 控制字+模式(+目标位置/目标速度/目标转矩)，传输类型 **1（SYNC）**；
+  TPDO1 = 状态字+模式+实际位置、TPDO2 = 状态字+实际速度+实际转矩（**类型 1，SYNC**）；
+  TPDO3 = 错误码+错误寄存器+模式（**类型 255 + 100 ms 事件定时器**）；
+  TPDO4 默认关闭（COB-ID bit31=1）。**RPDO 用 1（SYNC）是有意的**：CSP/CSV/CST 本来
+  就是周期同步模式，主站必须发 SYNC；不发 SYNC 的主站请把 `0x1400:02` 改成 255。
+- **单位**：`config.canopen_pos_units`（默认 65536）是**每输出轴转**的用户单位数，
+  `0x608F` 直接报它、`0x6091` 报 1:1（齿轮比折进单位定义，避免 65536/GR 的小数）；
+  转矩类对象（`0x6071/72/74/77`）是 `config.canopen_rated_torque`（0 = 跟随
+  `TORQUE_FS`）的**千分比**。改这些参数只影响 CANopen 的换算，不动控制律。
+- **持久化**：不用 `CO_storage`；`0x1010` 写 `0x65766173`("save") → `state.save_pending`，
+  `0x1011` 写 `0x64616F6C`("load") → `state.reset_config_pending`（与
+  `action.reset_config` 同义，会重启），两者都在 `canopen_app.c` 的回调里，flash 仍由
+  `run_fsm_slow()` 在门极关闭时写。保护阈值（`0x200A`）与节点号（`0x200E`）是**只读镜像**，
+  防止主站通过 SDO 关掉保护或把节点号改到失联；要改走 endpoint/菜单。
+- **`0x200C` ISR 预算镜像**（只读，`ref` 直指 `isr_timing.*`，经
+  `ISR_TIMING_OD()` 去掉 volatile）：:1 `total_max`、:2 `seg_can_max`、:3 `seg_fsm_max`、
+  :4 `seg_adc_max`、:5 `seg_enc_max`、:6 `seg_faults_max`、:7 `overrun`、:8 `count`。
+  `tools/canopen_test.py timing` 读它并按预算判定（total≤5600、seg_can≤1400、overrun==0）。
+  生成器的 `includes` 字段让 `OD.c` 自己 `#include "timing.h"`（不要把它放进
+  `user_config.h`：会拉进设备头文件，host 测试编不过）。
+- **崩溃现场记录已删除**：`fault_log.c/h`、OD `0x200D`、`.bss.NO_INIT_FAULT`
+  （`0x20023000` 区）和 Keil 的 `RW_IRAM2` 全部移除，`HardFault/MemManage/BusFault/
+  UsageFault_Handler` 现在只做 `fault_shutdown()`（纯寄存器写）然后死循环等 IWDG。
+  需要定位卡死时用 `0x200C` 的 ISR 分段计数（计时器给的、零额外开销）。
+  ⚠ 应用 RAM 仍然止于 `0x20023000`、`_reboot_cookie` 仍在 `0x20023FF0`：
+  OpenBootloader 每次复位都会跑，它的栈会探到 `0x20023FF0` 下方一点，把
+  0x20023F6x..0x20023FEF 冲成栈残留（2026-12-09 实测），所以那 4 KB 留作 bootloader
+  余量，**任何需要跨复位保存的变量都不能放在 RAM 顶部**。
+- **「电机一转就 MCU 锁死/复位」已定性为误判（2026-12-09，J-Link + 纯 CAN 观测）**：
+  **从来没有复位，也没有卡死**（当时用 `boot_count`/`canary`/RCC 复位标志确认，
+  那些诊断对象现已删除）。
+  真相是 **CAN 总线的成串 ACK 丢失**：`TEC=128`（错误被动）、`PSR.LEC=3`（ACK 错误）、
+  `TXBRP=0xFF`（8 个发送请求全在自动重发、`TXBTO=0` 一帧都没成功）、
+  `TXFQS.TFQF=1`，节点自己在报 EMCY `0x8120`。自动重发（`CCCR.DAR=0`，必须开）
+  在没有对端应答时把同一帧永远重发 ⇒ **TX 槽占满后 `FDCAN_AddMsgToTxFifoQ()`
+  恒失败** ⇒ SDO 应答/TPDO/心跳全部进不了硬件队列，主机侧就是"节点没了"；
+  错误停止后 TEC 每秒排空 2 个（心跳 2 帧/s）、链路自愈，所以静默有时 1.6 s、
+  有时很久。电机转起来更容易触发是 EMI/共模把余量本就不大的 1 Mbit 推过临界点。
+  复位一定恢复（清空 FIFO）——这就是"必须重启"的由来。
+  ⚠ 两个**测量陷阱**害过这次排查：① halt 采样两次之间**没有 resume**，
+  PC 当然不变（差点当成死循环）；② FDCAN 寄存器偏移：
+  `0xC4`TXFQS、`0xC8`TXESC、`0xCC`TXBRP、`0xD0`TXBAR、`0xD8`TXBTO、`0xDC`TXBCF
+  （读错一档就会得出"FIFO 楔死"的相反结论）。
+  另有一条排查陷阱值得记住：**SLCAN 链路在重负载下会流错位**（python-can 抛
+  `ValueError: non-hexadecimal`），之后读到的 OD 值全是垃圾；怀疑固件前先看链路。
+- **发送停滞自愈（`can_busoff_service()`，必读）**：同一个 10 ms 节流里，除了 bus-off
+  恢复，还监视发送是否**真的卡住**——判据是"连续 **2 s**（`CAN_TX_STUCK_TICKS` × 10 ms）里
+  TEC 一次都没下降、且 `TXBRP` 里还有挂起请求"，此时才**写 `TXBCR` 取消挂起请求**，
+  之后强制 **1 s 冷却**让栈把帧重新排出去。
+  ⚠ **判据不能只看 `TEC>127`**：错误被动的节点只要对端还在应答，帧照样发得出去，TEC 每
+  成功一帧减 1、自己就回落；无条件取消会把栈排进来的每一帧（含 SDO 应答）都掐掉，节点
+  变成永久哑巴、TEC 也永远降不下来（2026-12-09 台架实测：`ep_events`/`tx_aborted` 每秒
+  各涨十几、TEC 卡在 135、SDO 完全不应答）。也不能用 `TXBTO` 判进展：它是"每缓冲一位"的
+  完成标志，缓冲被重新占用时又清零，稳态下常读回 0（实测：TEC 明明在回落，取消仍在触发）。
+  ⚠ **只置 `CCCR.INIT` 没用**：它只中止当前帧，挂起的请求留在 `TXBRP` 里继续等，队列照样满
+  （2026-12-09 台架实测：自愈"在跑"但 TEC/TXBRP 一直不变）；必须写 `TXBCR`。FIFO 模式下
+  `TXBCR` **每次只取消队首一个元素**（实测 8 个请求 2 轮清空），所以取消后若仍卡住，下一个
+  2 s 窗口会再取消一次。
+  没有这段，失去对端（主站断电、CAN_H 断线、终端/共地不良）一次就永久哑到下次复位。
+  **CAN 正常时 TEC=0，这段一次也不会跑**（行为逐位不变）；诊断量在
+  `can_diag_tec/rec/lec/ep_events/tx_aborted`（`Core/Inc/can_diag.h`，host 安全），
+  OD `0x200F`:1..5 与 endpoint `telemetry.can_tec/rec/lec/can_ep_events/can_tx_aborted`
+  都指向它们，台架用 `tools/canopen_test.py bus --duration 10` 判 PASS/FAIL。
+- **当前状态**：阶段 A/B/C/D 完成，阶段 E 台架验证已覆盖状态机走位、CSP/CSV/CST/PP/PV
+  跟踪、target-reached、故障→复位，以及与独立实现 `python-canopen` 用我们生成的 EDS 互通。
+  通信子集 + 完整 CiA 402 对象字典（`0x603F`…`0x60FF`、
+  `0x6502`）+ 厂商区（`0x2000/2008/200A/200B/200C/200E/200F`）+ EDS；`cia402_rt()`
+  每毫秒跑状态机并发布测量对象（位置/速度/转矩/电流/母线/温度）。
+  **状态机 + CSP/CSV/CST/PP/PV 已实现**（`Core/Src/cia402.c`，纯逻辑在
+  `Core/Inc/cia402_law.h`，host 测 `tools/test_cia402.c`）。
+  PP 的相对/绝对与 target-reached 语义是简化版。
+- **CiA 402 控制层（`cia402.c` / `cia402_law.h`）**：
+  - 不变量：**Operation Enabled ⇔ `state.state == MOTOR_MODE`**。进 Enabled 请求
+    MOTOR_MODE（前置 `PRE_CALIBRATED` + 模式受支持，否则 0x5530 → Fault），其它状态
+    一律请求 MENU_MODE；`controller.fault` 非零时无视控制字直接走 Fault Reaction → Fault。
+  - 状态机在 `tick_1ms` **和**每个 SYNC 之后各跑一次（SYNC 那次在 RPDO 之后、TPDO
+    之前，应答帧带的就是本次 SYNC 的值）。所有计时器用 `cia402_rt()` 实测的 `dt` 推进，
+    所以同一控制周期里被调两次不会双倍步进。
+  - 控制字解码 / 状态表 / 状态字位在 `cia402_law.h`（纯函数）：`0x07` 在 Ready 是
+    Switch On、在 Enabled 是 Disable Operation（同一个位型，靠源状态区分）。
+  - **命令租约**：`controller.timeout` 只由 `canopen_take_cmd_lease()` 在收到 SYNC/RPDO
+    后清零（`canopen_grant_cmd_lease()` 在 `canopen_rx` 里置位）。**不能只靠
+    `run_fsm` 的 `CAN_TIMEOUT`**：它只调 `zero_commands()`、不离开 MOTOR_MODE，而 `cia402_rt`
+    每毫秒又用 OD 里的旧目标重新 `apply_mode` → 主站停发后电机照旧跑
+    （台架实测）。现在 `cia402.c` 自己用 `lease_ms` 计时，超过 `CAN_TIMEOUT` 就报
+    **0x8130 并走 Fault Reaction → Fault**；⚠ **不能只进 Quick Stop Active**——OD 里控制字
+    还是 `0x000F`，下一拍状态机就把驱动重新使能（台架实测），必须靠
+    显式故障复位才能再动。自己的减速斜坡期间每拍把
+    `controller.timeout` 强制清零，否则 `zero_commands()` 会把斜坡打断。
+  - **故障两条路径**：`controller.fault != 0` 走 `handle_fault()`（真实硬件故障 + 复位延迟）；
+    我们自己上报的 CiA 故障（0x5530 拒绝使能、0x8130 掉线）不置
+    `controller.fault`，必须走 `handle_cia_fault()`（Fault Reaction → Fault 的延时推进 + bit7 复位沿）。
+    ⚠ 两条都不能少：只有后者的话，`0x5530` 会永久卡在 `0x020F`（台架实测）。
+  - **`0x1001` 归 CANopenNode EMCY 所有**：不要在 `cia402.c` 里再写（双写会互相覆盖，
+    表现为读到 `0x10` 而 `0x603F=0`）。当前故障代码写 `0x603F`，`0x1001` 由
+    `CO_errorReport()`/`CO_errorReset()` 经厂商位（0x40）推导。
+  - 停机选项：`0x605A`=0 立即断门极、1/2 先按斜坡减速再进 Switch On Disabled、
+    5~7 斜坡后进 Quick Stop Active（**已知偏差：那一状态本应保持励磁零转矩，本实现
+    关掉门极**）；`0x605B`/`0x605C` 的 0 同样是"立即"。
+  - 模式映射：CSP→`CTRL_POSITION`+PASSTHROUGH（帧间 `pos_ff` 前馈，halt 时不加，
+    否则会把实测速度反馈成前馈）、CSV/PV→`CTRL_VELOCITY`（PV 走 VEL_RAMP、
+    限值取 `0x6081/0x6083/0x6084`）、CST→`CTRL_IMPEDANCE` 且 kp=kd=0（纯转矩）、
+    PP→`CTRL_POSITION`+TRAP_TRAJ（`0x607A`/bit4 上升沿/bit6 相对）。协议限值通过
+    `controller.input_mode_override` / `pp_*_limit` / `pv_ramp_rate` 传给 `motion.c`，
+    **不改控制环结构**；这些量为 0 时行为与没有它们时逐位一致。
+  - `0x6060` 不做写保护：使能期间改模式会走 `apply_mode()` 的重播种路径（主站违规才会
+    这么干，不额外加 SDO abort）。
+- **构建**：GNU Make 的 `CANOPEN_SOURCES` 与 Keil 的 `CANopenNode` 分组必须同步增删；
+  include 路径多了 `third_party/CANopenNode`（CANopenNode 内部用 `"301/CO_driver.h"`
+  这种相对路径）。Makefile 的 `MKDIR_P` 在 Windows/cmd 下也能用（`mkdir -p` 只在 POSIX
+  shell 里有效）。`tools/test_cia402.c` 已进 `make hosttest`（纯头文件，不需要固件）。
 
 ## USB 身份
 

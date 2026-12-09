@@ -71,10 +71,12 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.can_id` | 23 | int32 | rw |  | 0 .. 127 | 1 | 是 | CAN 节点 ID |
 | `config.can_master` | 24 | int32 | rw |  | 0 .. 127 | 0 | 是 | CAN 主站 ID |
 | `config.can_timeout` | 25 | int32 | rw | ms | 0 .. 100000 | 100 | 是 | CAN 命令超时（毫秒，0 = 关闭）；超时后清零 p_des/v_des/kp/kd/t_ff |
-| `config.can_prot` | 120 | int32 | rw |  | 0 .. 1 | 1 | 是 | CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST；下次上电生效） |
+| `config.can_prot` | 120 | int32 | rw |  | 0 .. 2 | 1 | 是 | CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST，2=CANopen/CiA402；下次上电生效）。选 2 时固定 Classic、采样点 87.5%，节点号复用 config.can_id（1..127） |
 | `config.can_baud` | 121 | int32 | rw | bit/s | 50000 .. 5000000 | 1000000 | 是 | CAN 波特率：≤1M 为 Classic CAN（该速率），>1M 为 CAN FD（仲裁域固定 1M，数据域=本值）；下次上电生效 |
 | `config.can_hb_ms` | 122 | int32 | rw | ms | 0 .. 10000 | 100 | 是 | CYBERBEAST 心跳周期（0 = 关闭） |
 | `config.can_tdc` | 162 | int32 | rw | tq | -1 .. 31 | -1 | 是 | CAN FD 发送延迟补偿偏移（数据域 tq）：-1 = 自动（= 数据域 tseg1，默认），0 = 关闭，>0 = 手动；5M 必须开，下次上电生效 |
+| `config.canopen_pos_units` | 318 | float | rw |  | 1.0 .. 16777216.0 | 65536.0 | 是 | CANopen 位置/速度的用户单位：每**输出轴转**多少个用户单位（0x608F 报此值、0x6091 报 1:1）。默认 65536 → 1 LSB ≈ 0.0055° |
+| `config.canopen_rated_torque` | 319 | float | rw | N·m | 0.0 .. 1000.0 | 0.0 | 是 | CANopen 额定转矩 0x6076（N·m，输出端）。转矩类对象 0x6071/72/74/77 是它的千分比；0 = 跟随 TORQUE_FS（config.mit_tau_max 或 I_MAX*KT*GR） |
 | `config.usb_proto` | 292 | int32 | rw |  | 0 .. 1 | 1 | 是 | USB CDC 协议模式，下次上电生效：0 = native（ASCII 菜单 + 0xAA endpoint），1 = SLCAN（CANable 2.0 兼容虚拟 CAN 口，默认）。SLCAN 模式下菜单/printf 走 USART3，endpoint 走 vendor interface 或 CAN |
 | `config.m_zero` | 26 | int32 | rw |  | — | 0 | 是 | 机械零位编码器计数（门极关闭时才允许写）。会同时平移双编参考（ps_set_m_zero），所以断电再上电的位置仍然连续 |
 | `config.e_zero` | 27 | int32 | rw |  | — | 0 | 是 | 电角度零点编码器计数（门极关闭时才允许写） |
@@ -183,9 +185,11 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `telemetry.mechanical_power` | 178 | float | r | W | — | — | 否 | 机械功率 = 输出端转矩 × 输出轴角速度（>0 输出机械功，<0 回馈） |
 | `telemetry.sensor_mode` | 179 | uint8 | r |  | — | — | 否 | 位置传感器模式：本固件只有 SPI 编码器 + PLL，恒为 0（无无感/混合估计器） |
 | `telemetry.resistance` | 62 | float | r | Ohm | — | — | 否 | 温度观测器估计电阻 |
-| `telemetry.can_tec` | 63 | uint8 | r |  | — | — | 否 | CAN 发送错误计数 |
+| `telemetry.can_tec` | 63 | uint8 | r |  | — | — | 否 | CAN 发送错误计数（10 ms 采样；>127 = 错误被动，帧已发不出去） |
 | `telemetry.can_rec` | 64 | uint8 | r |  | — | — | 否 | CAN 接收错误计数 |
-| `telemetry.can_lec` | 65 | uint8 | r |  | — | — | 否 | CAN 最后错误码 |
+| `telemetry.can_lec` | 65 | uint8 | r |  | — | — | 否 | CAN 最后错误码（3 = ACK 错误，7 = 无错误） |
+| `telemetry.can_ep_events` | 320 | uint32 | r |  | — | — | 否 | 进入错误被动的次数（持续 >0 说明总线余量不足：终端电阻/共地/采样点） |
+| `telemetry.can_tx_aborted` | 321 | uint32 | r |  | — | — | 否 | 为解开卡死的发送队列而丢弃的帧数（>0 说明发生过对端不应答） |
 | `telemetry.slcan_rx_frames` | 293 | uint32 | r |  | — | — | 否 | SLCAN 通道转发的帧数（总线 RX + 控制器自身 TX 回显） |
 | `telemetry.slcan_tx_frames` | 294 | uint32 | r |  | — | — | 否 | SLCAN 主机注入/上总线的帧数 |
 | `telemetry.slcan_dropped` | 295 | uint32 | r |  | — | — | 否 | SLCAN 因缓冲满/USB 未就绪/非法帧丢弃的计数 |

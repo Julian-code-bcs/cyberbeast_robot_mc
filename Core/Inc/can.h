@@ -29,7 +29,7 @@ extern "C" {
 #include <stdbool.h>
 
 /* USER CODE BEGIN Includes */
-
+#include "can_diag.h"
 /* USER CODE END Includes */
 
 extern FDCAN_InitType hcan1;
@@ -55,6 +55,7 @@ extern FDCAN_InitType hcan1;
  * ------------------------------------------------------------------------ */
 #define CAN_PROT_LEGACY			0
 #define CAN_PROT_CYBERBEAST		1
+#define CAN_PROT_CANOPEN		2
 
 #define CAN_FD_BAUD_THRESHOLD	1000000u	// > this is CAN FD, <= is Classic
 #define CAN_FD_NOMINAL_BAUD		1000000u	// FD arbitration phase is fixed at 1 Mbit/s
@@ -200,6 +201,13 @@ bool can_send_frame_ex(uint32_t id, uint32_t id_type, bool remote, bool fd, bool
 bool can_send_legacy(CANTxMessage *msg);
 bool can_rx_fetch(can_frame_t *f);	// pop one frame from FIFO0 (ISR context)
 
+/* Bus-off / 发送停滞恢复：M_CAN(FDCAN) 在 bus-off 时硬件置 CCCR.INIT 并停在那里，
+ * **不会**自动回总线；不处理的话一次 bus-off（错波特率、拔线、热插拔）
+ * 就让 CAN 永久静默直到断电。每 25 us 控制周期调用（内部 10 ms 节流）。
+ * 同一处还处理"持续错误被动"：自动重发在没有对端应答时把同一帧永远重发，
+ * TX 槽占满后新帧一律发不出去（见 can.c 的说明）。 */
+void can_busoff_service(void);
+
 /* Protocol dispatch (can_proto.c) */
 typedef struct{
 	uint8_t id;
@@ -207,12 +215,14 @@ typedef struct{
 	void (*rx)(const can_frame_t *f, bool from_bridge);	// one frame, commutation-interrupt context
 	bool (*is_for_me)(const can_frame_t *f);	// would the protocol consume this frame locally?
 	bool (*is_broadcast)(const can_frame_t *f);	// broadcast that other nodes also need to see
+	void (*tick_25us)(void);	// every commutation cycle (25 us), before tick_1ms
 	void (*tick_1ms)(void);		// 1 ms cadence, commutation-interrupt context
 	void (*poll)(void);			// main loop: slow work (descriptor streaming)
 } can_protocol_t;
 
 extern const can_protocol_t can_proto_legacy;
 extern const can_protocol_t can_proto_cyberbeast;
+extern const can_protocol_t can_proto_canopen;
 
 void can_proto_init(void);		// pick the active protocol table
 void can_proto_rx(const can_frame_t *f, bool from_bridge);

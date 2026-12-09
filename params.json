@@ -578,20 +578,20 @@
       "type": "float",
       "access": "rw",
       "ref": "L_D",
-      "min": 0.000001,
+      "min": 1e-06,
       "max": 0.01,
       "unit": "H",
       "brief": "D 轴电感（标定得出；门极关闭时才允许写）",
       "require": "!controller.gate_drive_enabled",
       "persist": true,
-      "default": 0.000095
+      "default": 9.5e-05
     },
     {
       "name": "config.l_q",
       "type": "float",
       "access": "rw",
       "ref": "L_Q",
-      "min": 0.000001,
+      "min": 1e-06,
       "max": 0.01,
       "unit": "H",
       "brief": "Q 轴电感（标定得出；门极关闭时才允许写）",
@@ -693,8 +693,8 @@
       "access": "rw",
       "ref": "CAN_PROT",
       "min": 0,
-      "max": 1,
-      "brief": "CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST；下次上电生效）",
+      "max": 2,
+      "brief": "CAN 协议（0=旧 11-bit 协议，1=CYBERBEAST，2=CANopen/CiA402；下次上电生效）。选 2 时固定 Classic、采样点 87.5%，节点号复用 config.can_id（1..127）",
       "persist": true,
       "default": 1
     },
@@ -733,6 +733,29 @@
       "brief": "CAN FD 发送延迟补偿偏移（数据域 tq）：-1 = 自动（= 数据域 tseg1，默认），0 = 关闭，>0 = 手动；5M 必须开，下次上电生效",
       "persist": true,
       "default": -1
+    },
+    {
+      "name": "config.canopen_pos_units",
+      "type": "float",
+      "access": "rw",
+      "ref": "CANOPEN_POS_UNITS",
+      "min": 1.0,
+      "max": 16777216.0,
+      "brief": "CANopen 位置/速度的用户单位：每**输出轴转**多少个用户单位（0x608F 报此值、0x6091 报 1:1）。默认 65536 → 1 LSB ≈ 0.0055°",
+      "persist": true,
+      "default": 65536.0
+    },
+    {
+      "name": "config.canopen_rated_torque",
+      "type": "float",
+      "access": "rw",
+      "ref": "CANOPEN_RATED_TORQUE",
+      "min": 0.0,
+      "max": 1000.0,
+      "unit": "N·m",
+      "brief": "CANopen 额定转矩 0x6076（N·m，输出端）。转矩类对象 0x6071/72/74/77 是它的千分比；0 = 跟随 TORQUE_FS（config.mit_tau_max 或 I_MAX*KT*GR）",
+      "persist": true,
+      "default": 0.0
     },
     {
       "name": "config.usb_proto",
@@ -1680,22 +1703,36 @@
       "name": "telemetry.can_tec",
       "type": "uint8",
       "access": "r",
-      "get": "(FDCAN2->ECR & FDCAN_ECR_TEC)",
-      "brief": "CAN 发送错误计数"
+      "get": "can_diag_tec",
+      "brief": "CAN 发送错误计数（10 ms 采样；>127 = 错误被动，帧已发不出去）"
     },
     {
       "name": "telemetry.can_rec",
       "type": "uint8",
       "access": "r",
-      "get": "((FDCAN2->ECR & FDCAN_ECR_REC) >> 8)",
+      "get": "can_diag_rec",
       "brief": "CAN 接收错误计数"
     },
     {
       "name": "telemetry.can_lec",
       "type": "uint8",
       "access": "r",
-      "get": "(FDCAN2->PSR & FDCAN_PSR_LEC)",
-      "brief": "CAN 最后错误码"
+      "get": "can_diag_lec",
+      "brief": "CAN 最后错误码（3 = ACK 错误，7 = 无错误）"
+    },
+    {
+      "name": "telemetry.can_ep_events",
+      "type": "uint32",
+      "access": "r",
+      "get": "can_diag_ep_events",
+      "brief": "进入错误被动的次数（持续 >0 说明总线余量不足：终端电阻/共地/采样点）"
+    },
+    {
+      "name": "telemetry.can_tx_aborted",
+      "type": "uint32",
+      "access": "r",
+      "get": "can_diag_tx_aborted",
+      "brief": "为解开卡死的发送队列而丢弃的帧数（>0 说明发生过对端不应答）"
     },
     {
       "name": "telemetry.slcan_rx_frames",

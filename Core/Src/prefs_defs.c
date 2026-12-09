@@ -127,6 +127,8 @@ const prefs_entry_t prefs_entries[] = {
 	{312, PREFS_T_F32, 4, (void *)&(OVERLOAD_COOL_TAU)},
 	{313, PREFS_T_F32, 4, (void *)&(OVERLOAD_WARN)},
 	{314, PREFS_T_F32, 4, (void *)&(OVERLOAD_FOLDBACK)},
+	{318, PREFS_T_F32, 4, (void *)&(CANOPEN_POS_UNITS)},
+	{319, PREFS_T_F32, 4, (void *)&(CANOPEN_RATED_TORQUE)},
 };
 const unsigned prefs_entry_count = sizeof(prefs_entries) / sizeof(prefs_entries[0]);
 
@@ -248,6 +250,8 @@ void config_apply_defaults(void){
 	OVERLOAD_COOL_TAU = 0.0f;
 	OVERLOAD_WARN = 0.8f;
 	OVERLOAD_FOLDBACK = 0.0f;
+	CANOPEN_POS_UNITS = 65536.0f;
+	CANOPEN_RATED_TORQUE = 0.0f;
 }
 
 void config_apply_limits(void){
@@ -303,7 +307,7 @@ void config_apply_limits(void){
 	if(CAN_TIMEOUT < 0){CAN_TIMEOUT = 0;}
 	if(CAN_TIMEOUT > 100000){CAN_TIMEOUT = 100000;}
 	if(CAN_PROT < 0){CAN_PROT = 0;}
-	if(CAN_PROT > 1){CAN_PROT = 1;}
+	if(CAN_PROT > 2){CAN_PROT = 2;}
 	if(CAN_BAUD < 50000){CAN_BAUD = 50000;}
 	if(CAN_BAUD > 5000000){CAN_BAUD = 5000000;}
 	if(CAN_HB_MS < 0){CAN_HB_MS = 0;}
@@ -504,4 +508,10 @@ void config_apply_limits(void){
 	if(!isfinite(OVERLOAD_FOLDBACK)){OVERLOAD_FOLDBACK = 0.0f;}
 	if(OVERLOAD_FOLDBACK < 0.0f){OVERLOAD_FOLDBACK = 0.0f;}
 	if(OVERLOAD_FOLDBACK > 1.0f){OVERLOAD_FOLDBACK = 1.0f;}
+	if(!isfinite(CANOPEN_POS_UNITS)){CANOPEN_POS_UNITS = 65536.0f;}
+	if(CANOPEN_POS_UNITS < 1.0f){CANOPEN_POS_UNITS = 1.0f;}
+	if(CANOPEN_POS_UNITS > 16777216.0f){CANOPEN_POS_UNITS = 16777216.0f;}
+	if(!isfinite(CANOPEN_RATED_TORQUE)){CANOPEN_RATED_TORQUE = 0.0f;}
+	if(CANOPEN_RATED_TORQUE < 0.0f){CANOPEN_RATED_TORQUE = 0.0f;}
+	if(CANOPEN_RATED_TORQUE > 1000.0f){CANOPEN_RATED_TORQUE = 1000.0f;}
 }

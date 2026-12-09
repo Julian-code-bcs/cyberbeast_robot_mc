@@ -1,0 +1,106 @@
+/*
+ * canopen_app.c
+ *
+ * Object-dictionary application layer (see canopen_app.h).
+ *
+ * 0x1010 / 0x1011 take the standard 32-bit signatures and are mapped onto the
+ * firmware's own persistence:
+ *   0x65766173 ("save") -> state.save_pending       (run_fsm_slow writes flash
+ *                                                    once the gate drive is off)
+ *   0x64616F6C ("load") -> state.reset_config_pending
+ * The value itself is still stored in the OD array (OD_writeOriginal), so a
+ * master can read back what it wrote.
+ */
+
+#include "canopen_app.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "OD.h"
+#include "can.h"
+#include "foc.h"
+#include "main.h"
+#include "structs.h"
+#include "user_config.h"
+
+#define OD_SIGNATURE_SAVE   0x65766173u   /* "save" */
+#define OD_SIGNATURE_LOAD   0x64616F6Cu   /* "load" */
+
+static ODR_t od_write_save(OD_stream_t *stream, const void *buf, OD_size_t count,
+                           OD_size_t *countWritten)
+{
+    ODR_t ret = OD_writeOriginal(stream, buf, count, countWritten);
+    if ((ret != ODR_OK) || (count < 4u)) {
+        return ret;
+    }
+
+    uint32_t signature;
+    memcpy(&signature, buf, sizeof(signature));
+    if (signature == OD_SIGNATURE_SAVE) {
+        state.save_pending = 1;
+    }
+    return ret;
+}
+
+static ODR_t od_write_restore(OD_stream_t *stream, const void *buf, OD_size_t count,
+                              OD_size_t *countWritten)
+{
+    ODR_t ret = OD_writeOriginal(stream, buf, count, countWritten);
+    if ((ret != ODR_OK) || (count < 4u)) {
+        return ret;
+    }
+
+    uint32_t signature;
+    memcpy(&signature, buf, sizeof(signature));
+    if (signature == OD_SIGNATURE_LOAD) {
+        /* Restores defaults, saves and reboots (same as action.reset_config):
+         * node id / bit rate only take effect on the next power-up. */
+        state.reset_config_pending = 1;
+    }
+    return ret;
+}
+
+void canopen_app_init(void)
+{
+    /* Identity: the chip UID's low 32 bits keep 0x1018 stable across reboots. */
+    OD_RAM.x1018_vendor_id.serial_number = (uint32_t)board_serial_number();
+
+    /* Software version string follows main.h instead of the OD default. */
+    (void)snprintf(OD_RAM.x100A_manufacturer_sw_version,
+                   sizeof(OD_RAM.x100A_manufacturer_sw_version),
+                   "%u.%u.%u", (unsigned)FW_VERSION_MAJOR, (unsigned)FW_VERSION_MINOR,
+                   (unsigned)FW_VERSION_REVISION);
+
+    /* User units: one output-shaft revolution = CANOPEN_POS_UNITS increments.
+     * 0x6091 stays 1:1 because the gear ratio is folded into the unit. */
+    OD_RAM.x608F_encoder_increments.encoder_increments = (uint32_t)CANOPEN_POS_UNITS;
+    OD_RAM.x608F_encoder_increments.motor_revolutions = 1u;
+
+    /* Rated values used by the per-mille torque/current objects. */
+    float rated_torque = CANOPEN_RATED_TORQUE;
+    if (!(rated_torque > 0.0f)) {
+        rated_torque = TORQUE_FS;
+    }
+    if (rated_torque > 0.0f) {
+        OD_RAM.x6076_motor_rated_torque = (uint32_t)(rated_torque * 1000.0f);
+    }
+    OD_RAM.x6075_motor_rated_current = (uint32_t)(I_MAX * 1000.0f);
+
+    /* Communication parameters are informational: they report what the
+     * peripheral was configured with at boot. */
+    OD_RAM.x200E_node_id.node_id = (uint8_t)CAN_ID;
+    OD_RAM.x200E_node_id.baud_rate = can_active_baud();
+
+    /* Write callbacks; reads keep the original behaviour so a master can read
+     * back the stored signature. */
+    OD_ext_H1010.object = NULL;
+    OD_ext_H1010.read = OD_readOriginal;
+    OD_ext_H1010.write = od_write_save;
+    (void)OD_extension_init(OD_ENTRY_H1010, &OD_ext_H1010);
+
+    OD_ext_H1011.object = NULL;
+    OD_ext_H1011.read = OD_readOriginal;
+    OD_ext_H1011.write = od_write_restore;
+    (void)OD_extension_init(OD_ENTRY_H1011, &OD_ext_H1011);
+}

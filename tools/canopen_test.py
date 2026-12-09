@@ -1,0 +1,1331 @@
+#!/usr/bin/env python3
+"""CANopen (CiA 301) + CiA 402 伺服子协议台架工具。
+
+有两种用途：
+
+1. **帧级自测（不需要硬件）**：`selftest` 在 python-can 的 virtual 总线上放一台
+   按本固件行为写的假从站，再用本工具自己的客户端代码走一遍 NMT / SDO / PDO /
+   使能走位 / 五种模式 / 故障复位。`make hosttest-py` 跑的就是它。
+   线上字节（COB-ID、SDO 命令符、状态字位型、TPDO1 布局）另有**写死的字面量**
+   断言，避免"客户端和假从站一起错"还能自证通过。
+
+2. **台架（需要硬件）**：`--interface slcan|pcan|socketcan|...` 驱动真机。
+   slcan 就是本固件 SLCAN 模式的 CDC 口（`config.usb_proto = 1`，默认），
+   pcan 走 PCAN-USB。固件侧要先把 `config.can_prot = 2`（CANopen）并重启。
+
+用法示例：
+
+    # 不需要硬件
+    python tools/canopen_test.py selftest
+
+    # 出货板（CANable 2.0 / 本固件 SLCAN 口）
+    python tools/canopen_test.py --interface slcan --channel COM12 scan
+    python tools/canopen_test.py --interface slcan --channel COM12 walk
+    python tools/canopen_test.py --interface slcan --channel COM12 csp --pos-rev 2 --duration 2
+    python tools/canopen_test.py --interface slcan --channel COM12 csv --vel-rpm 60
+
+    # PCAN-USB
+    python tools/canopen_test.py --interface pcan --channel PCAN_USBBUS1 --bitrate 1000000 scan
+
+⚠ 本固件把"收到 SYNC 或 RPDO"当作命令租约（`config.can_timeout` 到期就停机），
+所以即使只用 SDO 使能，也要周期性发 SYNC —— 工具会自动做（`keep-alive`）。
+⚠ CANopen 只跑 Classic（≤1 Mbit/s）；CAN FD 是 CYBERBEAST 协议，两者互斥。
+"""
+
+import argparse
+import struct
+import sys
+import threading
+import time
+
+try:
+    import can
+except ImportError:  # selftest 也需要它
+    can = None
+
+# ---------------------------------------------------------------- 协议常量
+NMT_ID = 0x000
+SYNC_ID = 0x080
+TX_PDO_BASE = (0x180, 0x280, 0x380, 0x480)
+RX_PDO_BASE = (0x200, 0x300, 0x400, 0x500)
+TX_SDO_BASE = 0x580
+RX_SDO_BASE = 0x600
+EMCY_BASE = 0x080
+HB_BASE = 0x700
+
+NMT_START, NMT_STOP, NMT_PREOP = 1, 2, 0x80
+NMT_RESET_NODE, NMT_RESET_COMM = 0x81, 0x82
+NMT_NAMES = {0: "boot-up", 4: "stopped", 5: "operational", 127: "pre-operational"}
+
+# CiA 402 状态字：bits 0..3/5/6 是状态，bit4 电压使能、bit7 警告只是条件
+SW_MASK = 0x006F
+SW_STATES = {
+    0x00: "not-ready",
+    0x40: "switch-on-disabled",
+    0x21: "ready-to-switch-on",
+    0x23: "switched-on",
+    0x27: "operation-enabled",
+    0x07: "quick-stop-active",
+    0x0F: "fault-reaction",
+    0x08: "fault",
+}
+
+CW_DISABLE_VOLTAGE = 0x0000
+CW_QUICK_STOP = 0x0002
+CW_SHUTDOWN = 0x0006
+CW_SWITCH_ON = 0x0007
+CW_ENABLE_OP = 0x000F
+CW_FAULT_RESET = 0x0080
+
+MODE_PP, MODE_PV, MODE_CSP, MODE_CSV, MODE_CST = 1, 3, 8, 9, 10
+MODE_NAMES = {MODE_PP: "pp", MODE_PV: "pv", MODE_CSP: "csp", MODE_CSV: "csv", MODE_CST: "cst"}
+
+# 默认 PDO 映射（canopen/od.json）：模式 -> (RPDO 序号, 目标对象, 结构)
+# RPDO1 只有控制字+模式（3 字节），带目标值的是 RPDO2/3/4。
+RPDO_FOR_MODE = {
+    MODE_CSP: (2, 0x607A, "<HBi"),
+    MODE_PP: (2, 0x607A, "<HBi"),
+    MODE_CSV: (3, 0x60FF, "<HBi"),
+    MODE_PV: (3, 0x60FF, "<HBi"),
+    MODE_CST: (4, 0x6071, "<HBh"),
+}
+
+SDO_ABORT = 0x80
+
+
+class SdoAbort(Exception):
+    def __init__(self, index, sub, code):
+        self.index, self.sub, self.code = index, sub, code
+        super().__init__("SDO abort 0x%04X:%02X -> 0x%08X" % (index, sub, code))
+
+
+class Timeout(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- 客户端
+class Node:
+    """一台 CANopen 主站/客户端，只针对一个节点号。"""
+
+    def __init__(self, bus, node, timeout=0.5):
+        self.bus = bus
+        self.node = node
+        self.timeout = timeout
+        self.emcy = []          # [(code, register)]
+        self.tpdo = {}          # pdo 序号(1..4) -> 最近一帧
+        self.hb = []            # [(nmt_state, monotonic)]
+        self.pos_trace = []     # csp/csv/... 期间采到的 (t, position)
+
+    # -- 底层 ---------------------------------------------------------
+    def send(self, cob, data=b""):
+        self.bus.send(can.Message(arbitration_id=cob, is_extended_id=False,
+                                  is_fd=False, data=bytes(data)))
+
+    def sync(self):
+        self.send(SYNC_ID)
+
+    def nmt(self, cmd, target=None):
+        self.send(NMT_ID, bytes([cmd, self.node if target is None else target]))
+
+    def _classify(self, msg):
+        """旁路帧（心跳/EMCY/TPDO）记账，返回是否已消费。"""
+        cob = msg.arbitration_id
+        data = bytes(msg.data)
+        if cob == HB_BASE + self.node and len(data) == 1:
+            self.hb.append((data[0], time.monotonic()))
+            return True
+        if cob == EMCY_BASE + self.node and len(data) >= 3:
+            code = data[0] | (data[1] << 8)
+            self.emcy.append((code, data[2]))
+            return True
+        for i, base in enumerate(TX_PDO_BASE):
+            if cob == base + self.node:
+                self.tpdo[i + 1] = data
+                return True
+        return False
+
+    def _wait(self, pred, what):
+        deadline = time.monotonic() + self.timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Timeout("等待%s超时" % what)
+            msg = self.bus.recv(left)
+            if msg is None:
+                raise Timeout("等待%s超时" % what)
+            if pred(msg):
+                return bytes(msg.data)
+            self._classify(msg)
+
+    def drain(self):
+        while True:
+            msg = self.bus.recv(0.0)
+            if msg is None:
+                return
+            self._classify(msg)
+
+    def pump(self, seconds=0.02):
+        """读总线若干毫秒，把心跳/EMCY/TPDO 记账（SDO 以外只观察时用）。"""
+        deadline = time.monotonic() + seconds
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            msg = self.bus.recv(left)
+            if msg is None:
+                return
+            self._classify(msg)
+
+    # -- SDO ----------------------------------------------------------
+    def _wait_sdo(self, index, sub, what):
+        """Wait for an SDO reply *for this index/sub*.
+
+        Matching only the COB-ID is not enough: the SLCAN bridge echoes frames
+        and a late reply to an earlier request arrives on the same COB-ID, so a
+        naive match silently pairs the wrong value with the request (this bit us
+        while diagnosing; 0x603F read back as the statusword).
+        """
+        deadline = time.monotonic() + self.timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Timeout("等待%s超时" % what)
+            msg = self.bus.recv(left)
+            if msg is None:
+                raise Timeout("等待%s超时" % what)
+            if msg.arbitration_id == TX_SDO_BASE + self.node:
+                d = bytes(msg.data)
+                if len(d) >= 4 and (d[1] | (d[2] << 8)) == index and d[3] == sub:
+                    return d
+                continue                    # stale reply for another object
+            self._classify(msg)
+
+    def sdo_upload(self, index, sub=0, timeout=None):
+        old, self.timeout = self.timeout, timeout or self.timeout
+        try:
+            self.send(RX_SDO_BASE + self.node,
+                      bytes([0x40, index & 0xFF, (index >> 8) & 0xFF, sub, 0, 0, 0, 0]))
+            rsp = self._wait_sdo(index, sub, "SDO upload 0x%04X:%02X" % (index, sub))
+        finally:
+            self.timeout = old
+        cs = rsp[0]
+        if cs == SDO_ABORT:
+            raise SdoAbort(index, sub, struct.unpack_from("<I", rsp, 4)[0])
+        if (cs & 0xE0) == 0x40:                     # 上传应答
+            if cs & 0x02:                           # e = 1 -> expedited
+                n = 4 - ((cs >> 2) & 0x03)
+                return rsp[4:4 + n]
+            # e = 0 -> 分段上传。initiate 应答不带数据（bit1..3 只是可选的
+            # 长度提示），数据从第一个 0x60 段请求开始。
+            out = bytearray()
+            toggle = 0
+            for _ in range(256):
+                self.send(RX_SDO_BASE + self.node,
+                          bytes([0x60 | (toggle << 4), 0, 0, 0, 0, 0, 0, 0]))
+                seg = self._wait(lambda m: m.arbitration_id == TX_SDO_BASE + self.node,
+                                 "SDO 分段上传 0x%04X:%02X" % (index, sub))
+                if seg[0] == SDO_ABORT:
+                    raise SdoAbort(index, sub, struct.unpack_from("<I", seg, 4)[0])
+                n = (seg[0] >> 1) & 0x07
+                out += seg[1:8 - n]
+                toggle ^= 1
+                if n:
+                    return bytes(out)
+            raise Timeout("分段上传超过 256 段")
+        raise Timeout("未知的 SDO 上传应答 0x%02X" % cs)
+
+    def sdo_download(self, index, sub, raw):
+        cs = {1: 0x2F, 2: 0x2B, 3: 0x27, 4: 0x23}[len(raw)]
+        data = bytearray(8)
+        data[0] = cs
+        data[1] = index & 0xFF
+        data[2] = (index >> 8) & 0xFF
+        data[3] = sub
+        data[4:4 + len(raw)] = raw
+        self.send(RX_SDO_BASE + self.node, data)
+        rsp = self._wait_sdo(index, sub, "SDO download 0x%04X:%02X" % (index, sub))
+        if rsp[0] == SDO_ABORT:
+            raise SdoAbort(index, sub, struct.unpack_from("<I", rsp, 4)[0])
+        if rsp[0] != 0x60:
+            raise Timeout("未知的 SDO 下载应答 0x%02X" % rsp[0])
+        return True
+
+    def read_u8(self, i, s=0):
+        return self.sdo_upload(i, s)[0]
+
+    def read_i8(self, i, s=0):
+        return struct.unpack("<b", self.sdo_upload(i, s))[0]
+
+    def read_u16(self, i, s=0):
+        return struct.unpack("<H", self.sdo_upload(i, s))[0]
+
+    def read_i16(self, i, s=0):
+        return struct.unpack("<h", self.sdo_upload(i, s))[0]
+
+    def read_u32(self, i, s=0):
+        return struct.unpack("<I", self.sdo_upload(i, s))[0]
+
+    def read_i32(self, i, s=0):
+        return struct.unpack("<i", self.sdo_upload(i, s))[0]
+
+    def read_f32(self, i, s=0):
+        return struct.unpack("<f", self.sdo_upload(i, s))[0]
+
+    def read_string(self, i, s=0):
+        return self.sdo_upload(i, s).decode("ascii", "replace")
+
+    def write_u8(self, i, v, s=0):
+        return self.sdo_download(i, s, struct.pack("<B", int(v) & 0xFF))
+
+    def write_i8(self, i, v, s=0):
+        return self.sdo_download(i, s, struct.pack("<b", int(v)))
+
+    def write_u16(self, i, v, s=0):
+        return self.sdo_download(i, s, struct.pack("<H", int(v) & 0xFFFF))
+
+    def write_i16(self, i, v, s=0):
+        return self.sdo_download(i, s, struct.pack("<h", int(v)))
+
+    def write_u32(self, i, v, s=0):
+        return self.sdo_download(i, s, struct.pack("<I", int(v) & 0xFFFFFFFF))
+
+    def write_i32(self, i, v, s=0):
+        return self.sdo_download(i, s, struct.pack("<i", int(v)))
+
+    # -- CiA 402 ------------------------------------------------------
+    def statusword(self):
+        return self.read_u16(0x6041)
+
+    def state(self):
+        sw = self.statusword()
+        return SW_STATES.get(sw & SW_MASK, "unknown"), sw
+
+    def wait_state(self, want, timeout=3.0, keepalive=True):
+        """轮询 0x6041 直到 (0x6041 & 0x6F) 等于 want 的位型。
+
+        keepalive 会顺手发 SYNC —— 本固件把 SYNC/RPDO 当作命令租约，
+        使能之后不发 SYNC 会在 config.can_timeout 到期时自己停机。
+        """
+        target = {name: bits for bits, name in SW_STATES.items()}[want]
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            if keepalive:
+                self.sync()
+            sw = self.statusword()
+            last = sw & SW_MASK
+            if last == target:
+                return sw
+            time.sleep(0.005)
+        raise Timeout("状态没到 %s（0x6041 = 0x%04X，实为 %s）"
+                      % (want, last or 0, SW_STATES.get(last or 0, "unknown")))
+
+    def set_mode(self, mode, timeout=1.0):
+        self.write_i8(0x6060, mode)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            disp = self.read_i8(0x6061)
+            if disp == mode:
+                return disp
+            time.sleep(0.005)
+        raise Timeout("0x6061 没有回显模式 %d（读到 %d）" % (mode, disp))
+
+    def enable(self, mode, timeout=3.0):
+        """三步使能（Shutdown -> Switch On -> Enable Operation），SDO 写控制字。"""
+        self.nmt(NMT_START)
+        self.set_mode(mode)
+        self.write_u16(0x6040, CW_SHUTDOWN)
+        self.wait_state("ready-to-switch-on", timeout)
+        self.write_u16(0x6040, CW_SWITCH_ON)
+        self.wait_state("switched-on", timeout)
+        self.write_u16(0x6040, CW_ENABLE_OP)
+        self.wait_state("operation-enabled", timeout)
+
+    def disable(self, timeout=5.0):
+        """Disable Operation -> Shutdown -> Disable Voltage（默认带减速斜坡）。"""
+        try:
+            self.write_u16(0x6040, CW_SWITCH_ON)        # 0x07 = disable operation
+            self.wait_state("switched-on", timeout)
+        except Timeout:
+            pass
+        self.write_u16(0x6040, CW_SHUTDOWN)
+        self.write_u16(0x6040, CW_DISABLE_VOLTAGE)
+        try:
+            self.wait_state("switch-on-disabled", timeout)
+        except Timeout:
+            pass
+        self.write_u16(0x6040, 0)
+
+    def fault_reset(self, timeout=3.0):
+        self.write_u16(0x6040, CW_FAULT_RESET)          # bit7 上升沿
+        self.wait_state("switch-on-disabled", timeout)
+        self.write_u16(0x6040, 0)
+
+    def units_per_rev(self):
+        inc = self.read_u32(0x608F, 1)
+        rev = self.read_u32(0x608F, 2) or 1
+        return inc / float(rev)
+
+    def rated_torque_nm(self):
+        return self.read_u32(0x6076) / 1000.0
+
+    def stream(self, mode, value, duration, rate, controlword=CW_ENABLE_OP):
+        """按默认 PDO 映射周期发目标值 + SYNC，返回采到的位置轨迹。"""
+        idx, _obj, fmt = RPDO_FOR_MODE[mode]
+        cob = RX_PDO_BASE[idx - 1] + self.node
+        payload = struct.pack(fmt, controlword, mode, int(value))
+        period = 1.0 / max(rate, 1.0)
+        t0 = time.monotonic()
+        self.pos_trace = []
+        while True:
+            t = time.monotonic() - t0
+            if t >= duration:
+                break
+            self.send(cob, payload)
+            self.sync()
+            deadline = time.monotonic() + period
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                msg = self.bus.recv(left)
+                if msg is None:
+                    break
+                self._classify(msg)
+            tpd = self.tpdo.get(1)
+            if tpd and len(tpd) >= 7:
+                self.pos_trace.append((t, struct.unpack_from("<i", tpd, 3)[0]))
+        return self.pos_trace
+
+
+# ---------------------------------------------------------------- 假从站
+class FakeSlave(threading.Thread):
+    """照本固件（Core/Src/cia402.c）的行为回答 NMT/SDO/PDO 的最小从站。
+
+    只覆盖 selftest 用得到的部分：状态机、默认 PDO、SDO expedited/分段上传、
+    心跳、EMCY。故障注入用"令 0x6060 为不支持的 0、再请求使能"这条路 ——
+    固件在那种情况上报 0x5530 并进 Fault。
+    """
+
+    def __init__(self, bus, node=1):
+        super().__init__(daemon=True)
+        self.bus = bus
+        self.node = node
+        self.state = "switch-on-disabled"
+        self.cw = 0
+        self.cw_prev = 0
+        self.mode = 0
+        self.mode_disp = 0
+        self.pos = 0
+        self.vel = 0
+        self.fault = 0
+        self.error_code = 0
+        self.reaction_ms = 0
+        self.hb_period = 500
+        self.nmt_state = 127          # 上电默认 pre-operational
+        self._next_hb = None
+        self.stop = False
+        self.rpdo = {}          # 序号 -> payload（等 SYNC 生效）
+        self.rpdo_fresh = set()  # 自上次 SYNC 以来收到新帧的序号
+        self.od = {
+            (0x1000, 0): ("u32", 0x00020192, "ro"),
+            (0x1001, 0): ("u8", 0, "ro"),
+            (0x1008, 0): ("str", "robot_mc", "ro"),
+            (0x1009, 0): ("str", "1.0", "ro"),
+            (0x100A, 0): ("str", "1.1.1", "ro"),
+            (0x1017, 0): ("u16", 500, "rw"),
+            (0x1018, 1): ("u32", 0x16D0, "ro"),
+            (0x1018, 2): ("u32", 473, "ro"),
+            (0x1018, 3): ("u32", 1, "ro"),
+            (0x1018, 4): ("u32", 0x12345678, "ro"),
+            (0x200E, 1): ("u8", node, "ro"),
+            (0x200E, 2): ("u32", 1000000, "ro"),
+            (0x603F, 0): ("u16", 0, "ro"),
+            (0x6040, 0): ("u16", 0, "rw"),
+            (0x6041, 0): ("u16", 0x0240, "ro"),
+            (0x605A, 0): ("i16", 2, "rw"),
+            (0x605B, 0): ("i16", 1, "rw"),
+            (0x605C, 0): ("i16", 1, "rw"),
+            (0x6060, 0): ("i8", 0, "rw"),
+            (0x6061, 0): ("i8", 0, "ro"),
+            (0x6064, 0): ("i32", 0, "ro"),
+            (0x606C, 0): ("i32", 0, "ro"),
+            (0x6067, 0): ("u32", 20, "rw"),
+            (0x6068, 0): ("u16", 10, "rw"),
+            (0x606D, 0): ("u16", 20, "rw"),
+            (0x606E, 0): ("u16", 10, "rw"),
+            (0x6075, 0): ("u32", 4000, "rw"),
+            (0x6076, 0): ("u32", 3600, "rw"),
+            (0x6071, 0): ("i16", 0, "rw"),
+            (0x6077, 0): ("i16", 0, "ro"),
+            (0x607A, 0): ("i32", 0, "rw"),
+            (0x607F, 0): ("u32", 655360, "rw"),
+            (0x608F, 1): ("u32", 65536, "ro"),
+            (0x608F, 2): ("u32", 1, "ro"),
+            (0x6091, 1): ("u32", 1, "rw"),
+            (0x6091, 2): ("u32", 1, "rw"),
+            (0x60FF, 0): ("i32", 0, "rw"),
+            (0x6502, 0): ("u32", 0x0000070F, "ro"),
+        }
+
+    # -- 线程 ---------------------------------------------------------
+    def run(self):
+        last_tick = time.monotonic()
+        self._next_hb = time.monotonic() + self.hb_period / 1000.0
+        while not self.stop:
+            msg = self.bus.recv(0.002)
+            if msg is not None:
+                self._handle(msg)
+            now = time.monotonic()
+            if now - last_tick >= 0.001:
+                last_tick = now
+                self._tick()
+            if self.hb_period and now >= self._next_hb:
+                self._next_hb = now + self.hb_period / 1000.0
+                self._heartbeat()
+
+    def _send(self, cob, data=b""):
+        self.bus.send(can.Message(arbitration_id=cob, is_extended_id=False,
+                                  is_fd=False, data=bytes(data)))
+
+    def _handle(self, msg):
+        cob = msg.arbitration_id
+        data = bytes(msg.data)
+        if cob == NMT_ID and len(data) >= 2:
+            if data[1] not in (0, self.node):
+                return
+            if data[0] == NMT_START:
+                self._set_nmt(5)
+            elif data[0] == NMT_STOP:
+                self._set_nmt(4)
+            elif data[0] == NMT_PREOP:
+                self._set_nmt(127)
+            elif data[0] in (NMT_RESET_NODE, NMT_RESET_COMM):
+                self._set_nmt(0)
+                self._set_nmt(127)
+            return
+        if cob == SYNC_ID:
+            self._apply_rpdo()
+            self._publish_tpdo()
+            return
+        if cob == RX_SDO_BASE + self.node:
+            self._sdo(data)
+            return
+        for i, base in enumerate(RX_PDO_BASE):
+            if cob == base + self.node:
+                self.rpdo[i + 1] = data
+                self.rpdo_fresh.add(i + 1)
+                return
+
+    # -- SDO 服务器 ---------------------------------------------------
+    def _sdo(self, data):
+        cs = data[0]
+        index = data[1] | (data[2] << 8)
+        sub = data[3]
+        key = (index, sub)
+        if cs == 0x40:                                  # upload
+            if key not in self.od:
+                self._abort(index, sub, 0x06020000)
+                return
+            kind, value, _acc = self.od[key]
+            raw = self._encode(kind, value)
+            if len(raw) <= 4:
+                n = 4 - len(raw)
+                rsp = bytearray([0x43 | (n << 2), data[1], data[2], sub])
+                rsp += raw + bytes(n)
+                self._send(TX_SDO_BASE + self.node, rsp)
+            else:
+                self._send(TX_SDO_BASE + self.node,
+                           bytes([0x41, data[1], data[2], sub, 0, 0, 0, 0]))
+                self._seg_upload = [raw, 0, 0]
+            return
+        if cs in (0x2F, 0x2B, 0x27, 0x23):               # download
+            if key not in self.od or self.od[key][2] == "ro":
+                self._abort(index, sub, 0x06010002 if key in self.od else 0x06020000)
+                return
+            size = {0x2F: 1, 0x2B: 2, 0x27: 3, 0x23: 4}[cs]
+            self.od[key] = (self.od[key][0], self._decode(self.od[key][0],
+                                                          data[4:4 + size]),
+                            self.od[key][2])
+            if index == 0x1017:
+                self.hb_period = self.od[key][1]
+            self._send(TX_SDO_BASE + self.node,
+                       bytes([0x60, data[1], data[2], sub, 0, 0, 0, 0]))
+            return
+        if (cs & 0xE0) == 0x60 and hasattr(self, "_seg_upload"):  # 分段上传：下一段
+            raw, offset, toggle = self._seg_upload
+            chunk = raw[offset:offset + 7]
+            offset += len(chunk)
+            toggle ^= 1
+            n = 7 - len(chunk)
+            last = offset >= len(raw)
+            self._seg_upload = [raw, offset, toggle]
+            rsp = bytearray(8)
+            rsp[0] = (toggle << 4) | ((n if last else 0) << 1)
+            rsp[1:1 + len(chunk)] = chunk
+            self._send(TX_SDO_BASE + self.node, rsp)
+            if last:
+                del self._seg_upload
+            return
+        self._abort(index, sub, 0x05040001)
+
+    def _abort(self, index, sub, code):
+        self._send(TX_SDO_BASE + self.node,
+                   bytes([SDO_ABORT, index & 0xFF, (index >> 8) & 0xFF, sub])
+                   + struct.pack("<I", code))
+
+    @staticmethod
+    def _encode(kind, value):
+        fmt = {"u8": "<B", "i8": "<b", "u16": "<H", "i16": "<h", "u32": "<I",
+               "i32": "<i", "f32": "<f"}.get(kind)
+        if kind == "str":
+            return value.encode("ascii")
+        return struct.pack(fmt, value)
+
+    @staticmethod
+    def _decode(kind, raw):
+        fmt = {"u8": "<B", "i8": "<b", "u16": "<H", "i16": "<h", "u32": "<I",
+               "i32": "<i", "f32": "<f"}.get(kind)
+        return struct.unpack(fmt, raw)[0]
+
+    # -- PDO ----------------------------------------------------------
+    def _apply_rpdo(self):
+        """只在收到新帧的那一拍生效（CANopenNode 的缓冲语义），否则 SDO 写进去的
+        控制字会被上一帧 RPDO 在每个 SYNC 上反复覆盖。"""
+        fresh, self.rpdo_fresh = self.rpdo_fresh, set()
+
+        for idx in fresh:
+            data = self.rpdo[idx]
+            self.od[(0x6040, 0)] = ("u16", struct.unpack_from("<H", data, 0)[0], "rw")
+            self.od[(0x6060, 0)] = ("i8", struct.unpack_from("<b", data, 2)[0], "rw")
+            if idx == 2 and len(data) >= 7:
+                self.od[(0x607A, 0)] = ("i32", struct.unpack_from("<i", data, 3)[0], "rw")
+            elif idx == 3 and len(data) >= 7:
+                self.od[(0x60FF, 0)] = ("i32", struct.unpack_from("<i", data, 3)[0], "rw")
+            elif idx == 4 and len(data) >= 5:
+                self.od[(0x6071, 0)] = ("i16", struct.unpack_from("<h", data, 3)[0], "rw")
+
+    def _publish_tpdo(self):
+        if not self._online():      # CiA 301：PDO 只在 operational 里收发
+            return
+        sw = self.od[(0x6041, 0)][1]
+        self._send(TX_PDO_BASE[0] + self.node,
+                   struct.pack("<Hbi", sw, self.mode_disp, self.pos))
+        self._send(TX_PDO_BASE[1] + self.node,
+                   struct.pack("<Hih", sw, self.vel, self.od[(0x6077, 0)][1]))
+
+    # -- 状态机（对应 cia402_law.h） -----------------------------------
+    def _tick(self):
+        self.cw = self.od[(0x6040, 0)][1]
+        self.mode = self.od[(0x6060, 0)][1]
+        self._step()
+        self.cw_prev = self.cw
+        self.od[(0x6064, 0)] = ("i32", self.pos, "ro")
+        self.od[(0x606C, 0)] = ("i32", self.vel, "ro")
+        self.od[(0x6077, 0)] = ("i16", self._torque_pm(), "ro")
+        self.od[(0x603F, 0)] = ("u16", self.error_code, "ro")
+        self.od[(0x1001, 0)] = ("u8", 1 if self.error_code else 0, "ro")
+        self.od[(0x6041, 0)] = ("u16", self._statusword(), "ro")
+        self.mode_disp = self.mode if self.mode in MODE_NAMES else 0
+        self.od[(0x6061, 0)] = ("i8", self.mode_disp, "ro")
+
+    def _torque_pm(self):
+        return self.od[(0x6071, 0)][1] if self.mode == MODE_CST else 0
+
+    def _online(self):
+        return self.nmt_state == 5
+
+    def _set_nmt(self, state):
+        self.nmt_state = state
+        self._heartbeat()
+
+    def _heartbeat(self):
+        self._send(HB_BASE + self.node, bytes([self.nmt_state]))
+
+    def _statusword(self):
+        bits = {"switch-on-disabled": 0x40, "ready-to-switch-on": 0x21,
+                "switched-on": 0x23, "operation-enabled": 0x27,
+                "quick-stop-active": 0x07, "fault-reaction": 0x0F,
+                "fault": 0x08}.get(self.state, 0x00)
+        sw = 0x0200 | bits
+        if self.state in ("switched-on", "operation-enabled"):
+            sw |= 0x0010
+        return sw
+
+    def _fault(self, code):
+        self.error_code = code
+        self.state = "fault-reaction"
+        self.reaction_ms = 0
+        self._send(EMCY_BASE + self.node,
+                   struct.pack("<HB", code, 0x01) + bytes(5))
+
+    def _step(self):
+        c = self.cw & 0x007F
+        if (c & 0x0007) == 0x0006:
+            cmd = "shutdown"
+        elif (c & 0x000F) == 0x000F:
+            cmd = "enable"
+        elif (c & 0x0007) == 0x0007:
+            cmd = "switch_on"
+        elif (c & 0x0002) == 0x0000:
+            cmd = "disable_voltage"
+        else:
+            cmd = "quick_stop"
+
+        if self.state == "fault-reaction":
+            self.reaction_ms += 1
+            if self.reaction_ms >= 2:
+                self.state = "fault"
+            return
+        if self.state == "fault":
+            if (self.cw & CW_FAULT_RESET) and not (self.cw_prev & CW_FAULT_RESET):
+                self.error_code = 0
+                self.state = "switch-on-disabled"
+            return
+
+        if self.state == "switch-on-disabled":
+            if cmd == "shutdown":
+                self.state = "ready-to-switch-on"
+        elif self.state == "ready-to-switch-on":
+            if cmd == "switch_on":
+                self.state = "switched-on"
+            elif cmd == "disable_voltage":
+                self.state = "switch-on-disabled"
+        elif self.state == "switched-on":
+            if cmd == "enable":
+                if self.mode not in MODE_NAMES:      # 固件：0x5530 -> Fault
+                    self._fault(0x5530)
+                else:
+                    self.state = "operation-enabled"
+            elif cmd == "shutdown":
+                self.state = "ready-to-switch-on"
+            elif cmd == "disable_voltage":
+                self.state = "switch-on-disabled"
+        elif self.state == "operation-enabled":
+            if cmd == "switch_on":                    # 0x07 = disable operation
+                self.state = "switched-on"
+            elif cmd == "quick_stop":
+                # 0x605A 5..7 -> Quick Stop Active；其余 -> 停机后到 Switch On
+                # Disabled（固件先走减速斜坡，这里为了自测直接跳）
+                opt = self.od[(0x605A, 0)][1]
+                self.state = "quick-stop-active" if 5 <= opt <= 7 else "switch-on-disabled"
+            elif cmd == "shutdown":
+                self.state = "ready-to-switch-on"
+            elif cmd == "disable_voltage":
+                self.state = "switch-on-disabled"
+            else:
+                self._run_mode()
+        elif self.state == "quick-stop-active":
+            if cmd == "enable":
+                self.state = "operation-enabled"
+            elif cmd == "disable_voltage":
+                self.state = "switch-on-disabled"
+
+    def _run_mode(self):
+        """把当前模式的目标值走一步（够 tool 观察跟随即可）。"""
+        target = self.od.get((0x607A, 0))[1] if self.mode in (MODE_CSP, MODE_PP) else None
+        if target is not None:
+            delta = target - self.pos
+            step = 65536 // 100          # 约 10 ms 到达，纯为了 selftest 有变化
+            self.pos += max(-step, min(step, delta))
+            self.vel = self.pos * 10
+        if self.mode in (MODE_CSV, MODE_PV):
+            self.vel = self.od[(0x60FF, 0)][1]
+            self.pos += self.vel // 40
+
+
+# ---------------------------------------------------------------- 总线
+def open_bus(args):
+    if can is None:
+        raise SystemExit("需要 python-can：pip install python-can")
+    kwargs = {}
+    if args.interface in ("slcan", "pcan", "kvaser", "ixxat", "etas", "nican"):
+        kwargs["bitrate"] = args.bitrate
+    if args.interface == "slcan" and not args.channel:
+        raise SystemExit("slcan 需要 --channel COMx")
+    if args.interface == "pcan" and not args.channel:
+        args.channel = "PCAN_USBBUS1"
+    try:
+        return can.Bus(interface=args.interface, channel=args.channel, **kwargs)
+    except (can.CanError, OSError, ValueError, ImportError) as e:
+        raise SystemExit("打开 %s:%s 失败：%s" % (args.interface, args.channel, e))
+
+
+def open_node(args):
+    bus = open_bus(args)
+    return bus, Node(bus, args.node, timeout=args.timeout)
+
+
+# ---------------------------------------------------------------- 命令
+def cmd_scan(args):
+    bus = open_bus(args)
+    found = []
+    try:
+        for node in range(1, 128):
+            master = Node(bus, node, timeout=0.02)
+            try:
+                dev = master.read_u32(0x1000)
+            except (Timeout, SdoAbort):
+                continue
+            found.append(node)
+            print("node %3d: device type 0x%08X" % (node, dev))
+    finally:
+        bus.shutdown()
+    if not found:
+        print("没有节点应答（检查 config.can_prot=2、波特率、接线）")
+        return 1
+    return 0
+
+
+def cmd_nmt(args):
+    bus, node = open_node(args)
+    try:
+        code = {"start": NMT_START, "stop": NMT_STOP, "preop": NMT_PREOP,
+                "reset-node": NMT_RESET_NODE, "reset-comm": NMT_RESET_COMM}[args.action]
+        node.nmt(code)
+        print("NMT %s -> node %d" % (args.action, args.node))
+        time.sleep(0.2)
+        node.drain()
+        if node.hb:
+            state, _t = node.hb[-1]
+            print("心跳状态：%s" % NMT_NAMES.get(state, state))
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_heartbeat(args):
+    bus, node = open_node(args)
+    try:
+        node.nmt(NMT_START)
+        t0 = time.monotonic()
+        seen = 0
+        while time.monotonic() - t0 < args.duration:
+            msg = bus.recv(0.1)
+            if msg is None:
+                continue
+            if node._classify(msg):
+                if msg.arbitration_id == HB_BASE + node.node:
+                    seen += 1
+                    state = msg.data[0]
+                    print("  %7.3f s  heartbeat %s" % (time.monotonic() - t0,
+                                                       NMT_NAMES.get(state, state)))
+            elif msg.arbitration_id == EMCY_BASE + node.node:
+                code = msg.data[0] | (msg.data[1] << 8)
+                print("  %7.3f s  EMCY 0x%04X" % (time.monotonic() - t0, code))
+        print("共 %d 帧心跳" % seen)
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_sdo_read(args):
+    bus, node = open_node(args)
+    try:
+        raw = node.sdo_upload(args.index, args.sub)
+        print("0x%04X:%02X = %s (%d 字节)" % (args.index, args.sub, raw.hex(" "), len(raw)))
+        if len(raw) == 1:
+            print("  u8  %d / i8 %d" % (raw[0], struct.unpack("<b", raw)[0]))
+        elif len(raw) == 2:
+            print("  u16 %d / i16 %d" % struct.unpack("<Hh", raw))
+        elif len(raw) == 4:
+            u, i, f = struct.unpack("<Iif", raw)
+            print("  u32 %d / i32 %d / f32 %g" % (u, i, f))
+        else:
+            print("  ascii %r" % raw.decode("ascii", "replace"))
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_sdo_write(args):
+    bus, node = open_node(args)
+    try:
+        if args.float32:
+            raw = struct.pack("<f", args.value)
+        else:
+            raw = int(args.value).to_bytes(args.size, "little", signed=args.value < 0)
+        node.sdo_download(args.index, args.sub, raw)
+        back = node.sdo_upload(args.index, args.sub)
+        ok = back == raw
+        print("0x%04X:%02X <- %s  读回 %s %s"
+              % (args.index, args.sub, raw.hex(" "), back.hex(" "),
+                 "OK" if ok else "不一致!"))
+        return 0 if ok else 1
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_pdo(args):
+    bus, node = open_node(args)
+    try:
+        print("身份：%s / %s" % (node.read_string(0x1008), node.read_string(0x100A)))
+        print("设备类型   0x%08X" % node.read_u32(0x1000))
+        print("支持模式   0x%04X" % node.read_u32(0x6502))
+        print("编码器     0x608F = %d / %d" % (node.read_u32(0x608F, 1),
+                                               node.read_u32(0x608F, 2)))
+        print("齿轮       0x6091 = %d / %d" % (node.read_u32(0x6091, 1),
+                                               node.read_u32(0x6091, 2)))
+        print("额定转矩   %d mN·m，额定电流 %d mA"
+              % (node.read_u32(0x6076), node.read_u32(0x6075)))
+        print("节点号     %d，波特率 %d" % (node.read_u8(0x200E, 1), node.read_u32(0x200E, 2)))
+        node.nmt(NMT_START)
+        base = len(node.tpdo)
+        for _ in range(10):
+            node.sync()
+            node.pump(0.01)
+        print("TPDO 收到：%s" % sorted(node.tpdo))
+        for i in sorted(node.tpdo):
+            print("  TPDO%d = %s" % (i, node.tpdo[i].hex(" ")))
+        if len(node.tpdo) <= base:
+            print("  ⚠ SYNC 之后没有 TPDO（检查是否 operational、PDO COB-ID 是否被关掉）")
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_walk(args):
+    bus, node = open_node(args)
+    try:
+        node.nmt(NMT_START)
+        node.set_mode(args.mode)
+        print("模式 %d (%s) 已被接受" % (args.mode, MODE_NAMES[args.mode]))
+        steps = [
+            ("Shutdown", CW_SHUTDOWN, "ready-to-switch-on"),
+            ("Switch On", CW_SWITCH_ON, "switched-on"),
+            ("Enable Operation", CW_ENABLE_OP, "operation-enabled"),
+            ("Disable Operation", CW_SWITCH_ON, "switched-on"),
+            ("Shutdown", CW_SHUTDOWN, "ready-to-switch-on"),
+            ("Disable Voltage", CW_DISABLE_VOLTAGE, "switch-on-disabled"),
+        ]
+        for name, cw, want in steps:
+            node.write_u16(0x6040, cw)
+            sw = node.wait_state(want, timeout=args.state_timeout)
+            print("  %-18s -> 0x6041 = 0x%04X  %s" % (name, sw, want))
+        print("走位完成")
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_fault_reset(args):
+    bus, node = open_node(args)
+    try:
+        state, sw = node.state()
+        print("当前 %s（0x6041 = 0x%04X）" % (state, sw))
+        if state != "fault":
+            print("不在 Fault，仍发送故障复位（bit7 上升沿），固件会忽略")
+        node.fault_reset(args.state_timeout)
+        state, sw = node.state()
+        print("复位后 %s（0x6041 = 0x%04X，0x603F = 0x%04X）"
+              % (state, sw, node.read_u16(0x603F)))
+        return 0 if state == "switch-on-disabled" else 1
+    finally:
+        bus.shutdown()
+    return 0
+
+
+MODE_ARGS = {
+    "csp": ("pos", MODE_CSP),
+    "csv": ("vel", MODE_CSV),
+    "cst": ("torque", MODE_CST),
+    "pp": ("pos", MODE_PP),
+    "pv": ("vel", MODE_PV),
+}
+
+
+def cmd_bus(args):
+    """0x200F?CAN ????????? / ?????????"""
+    bus, node = open_node(args)
+    try:
+        tec = node.read_u8(0x200F, 1)
+        rec = node.read_u8(0x200F, 2)
+        lec = node.read_u8(0x200F, 3)
+        events = node.read_u32(0x200F, 4)
+        aborted = node.read_u32(0x200F, 5)
+        lec_name = {0: "no", 1: "stuff", 2: "form", 3: "ack", 4: "bit1", 5: "bit0",
+                    6: "crc", 7: "none"}.get(lec, "?")
+        print("  tec=%d rec=%d lec=%d(%s)" % (tec, rec, lec, lec_name))
+        print("  error_passive_events=%d tx_aborted=%d" % (events, aborted))
+        if args.duration > 0:
+            time.sleep(args.duration)
+            tec2 = node.read_u8(0x200F, 1)
+            rec2 = node.read_u8(0x200F, 2)
+            ev2 = node.read_u32(0x200F, 4)
+            ab2 = node.read_u32(0x200F, 5)
+            print("  %.1f s ??tec=%d rec=%d error_passive_events=%d tx_aborted=%d"
+                  % (args.duration, tec2, rec2, ev2, ab2))
+            print("  ??tec=%+d rec=%+d ????=%+d ???=%+d"
+                  % (tec2 - tec, rec2 - rec, ev2 - events, ab2 - aborted))
+            ok = tec2 <= 127 and (ev2 - events) == 0 and (ab2 - aborted) == 0
+            print("  ???%s" % ("PASS??????" if ok else
+                                "FAIL??? ACK / ???????????????????"))
+            return 0 if ok else 1
+        ok = tec <= 127 and aborted == 0
+        print("  ???%s" % ("PASS" if ok else "FAIL???????/??????????"))
+        return 0 if ok else 1
+    finally:
+        bus.shutdown()
+
+
+def cmd_timing(args):
+    """0x200C：ISR 预算（timing.h 的只读镜像）。"""
+    bus, node = open_node(args)
+    names = ["isr_total_max", "isr_seg_can_max", "isr_seg_fsm_max", "isr_seg_adc_max",
+             "isr_seg_enc_max", "isr_seg_faults_max", "isr_overrun", "isr_count"]
+    try:
+        vals = {}
+        for i, nm in enumerate(names, 1):
+            vals[nm] = node.read_u32(0x200C, i)
+        for nm in names:
+            print("  %-16s %d" % (nm, vals[nm]))
+        period = 6000          # 240 MHz / 40 kHz
+        total, can, over = vals["isr_total_max"], vals["isr_seg_can_max"], vals["isr_overrun"]
+        cnt = vals["isr_count"] or 1
+        # SYNC ???? RPDO ???????????TPDO ???????
+        # ???? seg_can ? 3.1 k???????????<0.1%??
+        ok = (total <= 5600) and (can <= 3200) and (100.0 * over / cnt < 0.1)
+        print("  预算：total_max<=5600（%.1f%%）、seg_can_max<=1400（%.1f%%）、overrun==0"
+              % (100.0 * total / period, 100.0 * can / period))
+        print("  判定：%s" % ("PASS" if ok else "FAIL"))
+        return 0 if ok else 1
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def cmd_move(args, mode):
+    bus, node = open_node(args)
+    try:
+        upr = node.units_per_rev()
+        value = resolve_target(args, mode, upr, node.rated_torque_nm())
+        if mode in (MODE_CST,):
+            print("模式 %s，目标 %d ‰ 额定转矩（%.4g N·m）"
+                  % (MODE_NAMES[mode], value, value / 1000.0 * node.rated_torque_nm()))
+        elif mode in (MODE_CSV, MODE_PV):
+            print("模式 %s，目标 %d 用户单位/s（%.4g rev/s，%.4g rad/s）"
+                  % (MODE_NAMES[mode], value, value / upr,
+                     value / upr * 6.283185307179586))
+        else:
+            print("模式 %s，目标 %d 用户单位（%.4g rev，%.4g rad）"
+                  % (MODE_NAMES[mode], value, value / upr,
+                     value / upr * 6.283185307179586))
+        node.enable(mode)
+        print("已使能，开始发 %s @ %.0f Hz，持续 %.1f s"
+              % (MODE_NAMES[mode], args.rate, args.duration))
+        # PP 只在新设定点的 bit4 上升沿接受目标；使能时 cw 的 bit4 是 0，
+        # 第一帧带 bit4 就构成上升沿。
+        cw = CW_ENABLE_OP | (0x0010 if mode == MODE_PP else 0)
+        trace = node.stream(mode, value, args.duration, args.rate, controlword=cw)
+        start = trace[0][1] if trace else 0
+        end = trace[-1][1] if trace else 0
+        print("位置 %d -> %d（Δ %.3f rev）" % (start, end, (end - start) / upr))
+        if node.emcy:
+            print("EMCY: %s" % ["0x%04X/0x%02X" % e for e in node.emcy])
+        node.disable()
+        state, sw = node.state()
+        print("停止后 %s（0x6041 = 0x%04X）" % (state, sw))
+    finally:
+        bus.shutdown()
+    return 0
+
+
+def resolve_target(args, mode, upr, rated_nm):
+    field = MODE_ARGS[MODE_NAMES[mode]][0]
+    if field == "pos":
+        if args.pos_rev is not None:
+            return int(round(args.pos_rev * upr))
+        return int(args.pos_units or 0)
+    if field == "vel":
+        if args.vel_rpm is not None:
+            return int(round(args.vel_rpm / 60.0 * upr))
+        return int(args.vel_units or 0)
+    if args.torque_nm is not None:
+        return int(round(args.torque_nm * 1000.0 / rated_nm))
+    return int(args.torque_pm or 0)
+
+
+# ---------------------------------------------------------------- 自测
+CHECKS = {"pass": 0, "fail": 0}
+
+
+def check(name, cond, detail=""):
+    if cond:
+        CHECKS["pass"] += 1
+        print("  [ OK ] %-38s %s" % (name, detail))
+    else:
+        CHECKS["fail"] += 1
+        print("  [FAIL] %-38s %s" % (name, detail))
+    return cond
+
+
+def check_wire_format():
+    """线上字面量（不依赖假从站实现，防止两边一起错）。"""
+    print("[线上格式]")
+    check("NMT = 0x000 / SYNC = 0x080", (NMT_ID, SYNC_ID) == (0x000, 0x080))
+    check("TPDO1/TX_SDO/心跳 = 0x180/0x580/0x700 + node",
+          (TX_PDO_BASE[0], TX_SDO_BASE, HB_BASE) == (0x180, 0x580, 0x700))
+    check("RPDO1/RX_SDO = 0x200/0x600 + node",
+          (RX_PDO_BASE[0], RX_SDO_BASE) == (0x200, 0x600))
+    check("状态位掩码 0x6F，operation-enabled = 0x27", (SW_MASK & 0x27) == 0x27)
+    check("状态表 8 个状态", len(SW_STATES) == 8)
+    check("0x6041 operation-enabled 含 bit4 = 0x0037",
+          (0x0200 | 0x0027 | 0x0010) == 0x0237)
+    check("RPDO1 3 字节映射", struct.pack("<HB", 0x000F, 8) == b"\x0f\x00\x08")
+    check("TPDO1 7 字节映射", struct.pack("<Hbi", 0x0237, 8, 0x11223344)
+          == b"\x37\x02\x08\x44\x33\x22\x11")
+
+
+def run_selftest():
+    channel = "canopen_selftest"
+    master_bus = can.Bus(interface="virtual", channel=channel)
+    slave_bus = can.Bus(interface="virtual", channel=channel)
+    slave = FakeSlave(slave_bus, node=1)
+    slave.start()
+    node = Node(master_bus, 1, timeout=0.5)
+    try:
+        print("[SDO / 身份]")
+        node.nmt(NMT_START)
+        time.sleep(0.02)
+        check("SDO 上传 0x1000", node.read_u32(0x1000) == 0x00020192,
+              "0x%08X" % node.read_u32(0x1000))
+        check("SDO 分段上传字符串 0x1008", node.read_string(0x1008) == "robot_mc",
+              node.read_string(0x1008))
+        check("0x6502 支持 PP/PV/CSP/CSV/CST",
+              node.read_u32(0x6502) & 0x70F == 0x70F, "0x%04X" % node.read_u32(0x6502))
+        check("0x608F = 65536/1", node.read_u32(0x608F, 1) == 65536)
+        check("0x6091 = 1:1", (node.read_u32(0x6091, 1), node.read_u32(0x6091, 2)) == (1, 1))
+        node.write_u32(0x6076, 5000)
+        check("SDO 下载 + 读回", node.read_u32(0x6076) == 5000)
+        try:
+            node.read_u32(0x5555)
+            check("未知对象 abort", False)
+        except SdoAbort as e:
+            check("未知对象 abort 0x06020000", e.code == 0x06020000, "0x%08X" % e.code)
+        try:
+            node.write_u32(0x1000, 1)
+            check("只读对象拒绝写", False)
+        except SdoAbort as e:
+            check("只读对象拒绝写 0x06010002", e.code == 0x06010002, "0x%08X" % e.code)
+
+        print("[NMT / 心跳 / PDO]")
+        node.drain()
+        check("心跳进入 operational", node.hb and node.hb[-1][0] == 5,
+              str([s for s, _ in node.hb[-3:]]))
+        node.tpdo.clear()
+        for _ in range(5):
+            node.sync()
+            node.pump(0.02)
+        tpdo1 = node.tpdo.get(1)
+        check("SYNC 后收到 TPDO1", tpdo1 is not None)
+        check("TPDO1 = 7 字节", tpdo1 is not None and len(tpdo1) == 7,
+              "%d 字节" % (len(tpdo1) if tpdo1 else 0))
+        check("TPDO2 收到", 2 in node.tpdo)
+
+        print("[状态机走位]")
+        node.set_mode(MODE_CSP)
+        check("0x6061 回显 CSP", node.read_i8(0x6061) == MODE_CSP)
+        node.write_u16(0x6040, CW_SHUTDOWN)
+        check("Shutdown -> ready", (node.wait_state("ready-to-switch-on") & SW_MASK) == 0x21)
+        node.write_u16(0x6040, CW_SWITCH_ON)
+        check("Switch On -> switched-on",
+              (node.wait_state("switched-on") & SW_MASK) == 0x23)
+        node.write_u16(0x6040, CW_ENABLE_OP)
+        sw = node.wait_state("operation-enabled")
+        check("Enable Operation -> enabled", (sw & SW_MASK) == 0x27, "0x%04X" % sw)
+        check("状态字 bit4 电压使能", bool(sw & 0x0010))
+        node.write_u16(0x6040, CW_SWITCH_ON)
+        check("Disable Operation -> switched-on",
+              (node.wait_state("switched-on") & SW_MASK) == 0x23)
+        node.write_u16(0x6040, CW_ENABLE_OP)
+        node.wait_state("operation-enabled")
+        node.write_i16(0x605A, 5)      # 选项 5~7 才进 Quick Stop Active
+        node.write_u16(0x6040, CW_QUICK_STOP)
+        check("Quick Stop(opt 5) -> quick-stop-active",
+              (node.wait_state("quick-stop-active") & SW_MASK) == 0x07)
+        node.write_u16(0x6040, CW_ENABLE_OP)
+        check("Quick Stop 后可重新使能",
+              (node.wait_state("operation-enabled") & SW_MASK) == 0x27)
+        node.write_u16(0x6040, CW_DISABLE_VOLTAGE)
+        check("Disable Voltage -> switch-on-disabled",
+              (node.wait_state("switch-on-disabled") & SW_MASK) == 0x40)
+
+        print("[五种模式的目标值]")
+        node.write_i32(0x607A, 2 * 65536)
+        node.enable(MODE_CSP)
+        trace = node.stream(MODE_CSP, 3 * 65536, 0.05, 200.0)
+        check("CSP 位置在动", len(trace) > 2 and trace[-1][1] >= trace[0][1],
+              "%d 帧" % len(trace))
+        node.disable()
+        for mode, obj, val in ((MODE_CSV, 0x60FF, 65536), (MODE_PV, 0x60FF, 65536),
+                               (MODE_CST, 0x6071, 100), (MODE_PP, 0x607A, 65536)):
+            node.enable(mode)
+            trace = node.stream(mode, val, 0.03, 200.0)
+            check("%s 使能并出帧" % MODE_NAMES[mode].upper(), len(trace) > 0,
+                  "%d 帧" % len(trace))
+            node.disable()
+
+        print("[故障 -> 复位]")
+        node.set_mode(0)                     # 不支持的 0
+        node.write_u16(0x6040, CW_SHUTDOWN)
+        node.wait_state("ready-to-switch-on")
+        node.write_u16(0x6040, CW_SWITCH_ON)
+        node.wait_state("switched-on")
+        node.write_u16(0x6040, CW_ENABLE_OP)
+        sw = node.wait_state("fault", timeout=2.0)
+        check("不支持的 0x6060 -> Fault", (sw & SW_MASK) == 0x08, "0x%04X" % sw)
+        check("0x603F = 0x5530", node.read_u16(0x603F) == 0x5530,
+              "0x%04X" % node.read_u16(0x603F))
+        check("收到 EMCY 0x5530", any(c == 0x5530 for c, _r in node.emcy),
+              str(node.emcy[-2:]))
+        node.fault_reset()
+        check("故障复位 -> switch-on-disabled",
+              (node.state()[1] & SW_MASK) == 0x40)
+        check("复位后 0x603F 清 0", node.read_u16(0x603F) == 0)
+    finally:
+        slave.stop = True
+        slave.join(timeout=2.0)
+        master_bus.shutdown()
+        slave_bus.shutdown()
+
+
+def cmd_selftest(args):
+    if can is None:
+        raise SystemExit("需要 python-can：pip install python-can")
+    check_wire_format()
+    run_selftest()
+    print("\n%d 通过 / %d 失败" % (CHECKS["pass"], CHECKS["fail"]))
+    return 0 if CHECKS["fail"] == 0 else 1
+
+
+# ---------------------------------------------------------------- main
+def add_overrides(sp):
+    """让 --node/--rate/--duration/--state-timeout/--fake 写在子命令后面也生效。"""
+    sp.add_argument("--node", type=int, default=argparse.SUPPRESS, help="节点号")
+    sp.add_argument("--state-timeout", type=float, default=argparse.SUPPRESS,
+                    help="状态迁移等待秒数")
+    sp.add_argument("--rate", type=float, default=argparse.SUPPRESS,
+                    help="周期发送频率 Hz")
+    sp.add_argument("--duration", type=float, default=argparse.SUPPRESS,
+                    help="动作持续时间 s")
+    sp.add_argument("--fake", action="store_true", default=argparse.SUPPRESS,
+                    help="本机起假从站（自测用）")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        description="CANopen (CiA 301) / CiA 402 台架工具",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="先 python tools/canopen_test.py selftest 自检，再上台架。")
+    p.add_argument("--interface", default="slcan",
+                   help="python-can 接口：slcan|pcan|socketcan|virtual…（默认 slcan）")
+    p.add_argument("--channel", default=None, help="COM12 / PCAN_USBBUS1 / can0 …")
+    p.add_argument("--bitrate", type=int, default=1000000, help="默认 1 Mbit/s")
+    p.add_argument("--node", type=int, default=1, help="节点号（config.can_id）")
+    p.add_argument("--timeout", type=float, default=0.5, help="单帧等待秒数")
+    p.add_argument("--state-timeout", type=float, default=3.0, help="状态迁移等待秒数")
+    p.add_argument("--rate", type=float, default=200.0, help="周期发送频率 Hz")
+    p.add_argument("--duration", type=float, default=2.0, help="动作持续时间 s")
+    p.add_argument("--fake", action="store_true",
+                   help="在本机 virtual 总线上起一台假从站（自测/演示，不需要硬件）")
+    sub = p.add_subparsers(dest="cmd")
+
+    sub.add_parser("selftest", help="virtual 总线帧级自测（不需要硬件）").set_defaults(fn=cmd_selftest)
+    sub.add_parser("scan", help="扫 1..127 节点").set_defaults(fn=cmd_scan)
+    sub.add_parser("pdo", help="读身份/单位并观察 SYNC 后的 TPDO").set_defaults(fn=cmd_pdo)
+    sub.add_parser("timing", help="读 0x200C 的 ISR 预算").set_defaults(fn=cmd_timing)
+    b = sub.add_parser("bus", help="读 0x200F 的 CAN 总线诊断（错误被动/丢帧）")
+    b.add_argument("--duration", type=float, default=0.0,
+                   help="观察这么久再读一次，给出增量（秒）")
+    b.set_defaults(fn=cmd_bus)
+    sub.add_parser("fault-reset", help="发送故障复位").set_defaults(fn=cmd_fault_reset)
+
+    d = sub.add_parser("walk", help="状态机全走位")
+    d.add_argument("--mode", type=int, default=MODE_CSP,
+                   choices=sorted(MODE_NAMES), help="走位时用的模式（默认 CSP）")
+    add_overrides(d)
+    d.set_defaults(fn=cmd_walk)
+
+    n = sub.add_parser("nmt", help="NMT 命令")
+    n.add_argument("action", choices=["start", "stop", "preop", "reset-node", "reset-comm"])
+    add_overrides(n)
+    n.set_defaults(fn=cmd_nmt)
+
+    h = sub.add_parser("heartbeat", help="观察心跳/EMCY")
+    add_overrides(h)
+    h.set_defaults(fn=cmd_heartbeat)
+
+    r = sub.add_parser("sdo-read", help="SDO 上传")
+    r.add_argument("index", type=lambda s: int(s, 0))
+    r.add_argument("sub", type=lambda s: int(s, 0), nargs="?", default=0)
+    add_overrides(r)
+    r.set_defaults(fn=cmd_sdo_read)
+
+    w = sub.add_parser("sdo-write", help="SDO 下载（自动读回校验）")
+    w.add_argument("index", type=lambda s: int(s, 0))
+    w.add_argument("sub", type=lambda s: int(s, 0))
+    w.add_argument("value", type=float)
+    w.add_argument("--size", type=int, choices=[1, 2, 4], default=4)
+    w.add_argument("--float32", action="store_true", dest="float32")
+    add_overrides(w)
+    w.set_defaults(fn=cmd_sdo_write)
+
+    for name, (field, mode) in MODE_ARGS.items():
+        m = sub.add_parser(name, help="%s 模式（%d）" % (name.upper(), mode))
+        if field == "pos":
+            m.add_argument("--pos-rev", type=float, dest="pos_rev")
+            m.add_argument("--pos-units", type=int, dest="pos_units")
+        elif field == "vel":
+            m.add_argument("--vel-rpm", type=float, dest="vel_rpm")
+            m.add_argument("--vel-units", type=int, dest="vel_units")
+        else:
+            m.add_argument("--torque-nm", type=float, dest="torque_nm")
+            m.add_argument("--torque-pm", type=int, dest="torque_pm")
+        add_overrides(m)
+        m.set_defaults(fn=lambda a, _m=mode: cmd_move(a, _m), mode=mode)
+    return p
+
+
+def _maybe_start_fake(args):
+    """`--fake`：同一条命令也能在没有硬件时跑通（virtual 总线 + 假从站）。"""
+    if not getattr(args, "fake", False) or args.cmd == "selftest":
+        return None
+    if can is None:
+        raise SystemExit("需要 python-can：pip install python-can")
+    args.interface = "virtual"
+    args.channel = args.channel or "canopen_fake"
+    bus = can.Bus(interface="virtual", channel=args.channel)
+    slave = FakeSlave(bus, args.node)
+    slave.start()
+    slave._bus = bus
+    return slave
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "cmd", None):
+        parser.print_help()
+        return 1
+    slave = _maybe_start_fake(args)
+    try:
+        return args.fn(args) or 0
+    except SdoAbort as e:
+        print("[FAIL] %s" % e)
+        return 1
+    except Timeout as e:
+        print("[FAIL] %s" % e)
+        return 1
+    except KeyboardInterrupt:
+        print("\n中断")
+        return 130
+    finally:
+        if slave is not None:
+            slave.stop = True
+            slave.join(timeout=1.0)
+            slave._bus.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

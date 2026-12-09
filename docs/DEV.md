@@ -2871,6 +2871,54 @@ schema 1 → 2 迁移已实机验证（同一块配置，不动 flash）：旧�
   实际只有 ~20 Hz、比 25 ms 的超时还慢，量出来的力矩/位置变化偏小 —— **别用"命令没反应"
   去怀疑固件，先数自己发了多少帧**。
 
+### CAN 总线诊断与发送停滞自愈（2026-12-09，CANopen 台架定性）
+
+现象是"CANopen 下电机一转，约 3~4 s 后节点失联，必须重启"。用 J-Link + 纯 CAN 观测
+逐项证伪了"MCU 锁死 / IWDG 复位"：`loop_count`、`isr_hits` 全程单调增长，
+20~30 s ??????????? `boot_count`/`canary`/RCC ?????????
+???????????????????
+真正发生的是**发送侧被错误重发堵死**：
+
+| 寄存器 | 故障瞬间 | 含义 |
+|---|---|---|
+| `FDCAN2->ECR` TEC | 128 | 错误被动饱和 |
+| `FDCAN2->PSR` LEC | 3 | 最后一次错误 = **ACK 错误** |
+| `FDCAN2->TXBRP` | 0xFF | **8 个发送请求一直 pending（自动重发）** |
+| `FDCAN2->TXBTO` | 0 | **一帧都没有成功发出过** |
+| `FDCAN2->TXFQS` | `0x00200000`（TFQF=1） | TX FIFO 满 ⇒ `FDCAN_AddMsgToTxFifoQ()` 恒失败 |
+
+于是 SDO 应答 / TPDO / 心跳全部进不了硬件队列，主机侧就是"节点死掉"；节点自己发的
+EMCY `0x8120`（CAN error passive）每秒 1~2 次，是同一个事实的另一种表现。错误停止后
+TEC 按"每成功发送一帧减 1"回落（实测心跳 2 帧/s ⇒ TEC 每秒 -2），链路自愈，所以静默
+有时 1.6 s、有时很久；复位必恢复（清空 FIFO）—— 这就是"必须重启"的由来。
+
+⚠ **两个测量陷阱**（这次排查都被踩到）：① J-Link halt 取两次 PC 之间**必须 resume**，
+否则"PC 完全相同"是假象；② FDCAN 寄存器偏移是 `0xC0`TXBC、`0xC4`TXFQS、`0xC8`TXESC、
+`0xCC`TXBRP、`0xD0`TXBAR、`0xD8`TXBTO、`0xDC`TXBCF —— 读错一档会得出"FIFO 楔死、
+无待发请求"的相反结论。
+
+固件对策（`can.c` 的 `can_busoff_service()`）：判据是"连续 **2 s**（`CAN_TX_STUCK_TICKS` ×
+10 ms 节流）里 TEC 一次都没下降、且 `TXBRP` 还有挂起请求"，此时才写 **`TXBCR` 取消挂起的
+发送请求**，随后强制 **1 s 冷却**让栈把帧重新排出去。主站丢了帧会重试，比整条链路哑到下次
+复位好。**不能只看 `TEC>127`**：错误被动但还能被 ACK 的节点 TEC 会自己回落，无条件取消会把
+每帧（含 SDO 应答）都掐掉、节点永久哑掉（台架实测 `ep_events`/`tx_aborted` 每秒涨十几、
+TEC 卡死）。
+**CAN 正常时 TEC=0，这段一次也不跑**（行为逐位不变）。
+
+⚠ **只置/清 `CCCR.INIT` 是无效的**（这是第一版的错误）：INIT 只中止当前帧，挂起的请求仍留在
+`TXBRP` 里继续等重发，队列照样满——台架实测自愈"在跑"（`ep_ticks` 0↔20 循环、`ep_events`
+增长）而 `TEC`/`TXBRP` 一动不动。**FIFO 模式下 `TXBCR` 每次只取消队首一个元素**，所以要每个
+10 ms 节拍重试到 `TXBRP` 归零；实测 8 个挂起请求 2 轮清空，排空后节点**立刻**恢复应答
+（`0x6041` 有回应、TEC 开始下降），不需要复位。诊断量可在 OD `0x200F`:1..5
+（`can_tec/can_rec/can_lec/error_passive_events/tx_aborted`）或 endpoint
+`telemetry.can_tec/rec/lec/can_ep_events/can_tx_aborted` 读；台架判定：
+`python tools/canopen_test.py --interface slcan --channel COMx bus --duration 10`
+（TEC≤127、被动事件与丢弃帧增量都为 0 才 PASS）。
+
+⚠ 出现"在丢 ACK"时先查物理层：**总线只两端各 120 Ω**（CANable 2.0 有的自带终端，
+别和板端并联成 40 Ω）、共地、电机大电流不得走 CAN 地/屏蔽；本机 1 Mbit 仲裁域是
+40 tq、采样点 **87.5%**（CiA 301 推荐），适配器若为 75% 余量会明显变小。
+
 ## 测试
 
 自动检查：`make check`（生成物/文档最新）、
