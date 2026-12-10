@@ -1,5 +1,5 @@
 {
-  "next_id": 323,
+  "next_id": 324,
   "map": {
     "config.i_bw": 1,
     "config.i_max": 2,
@@ -321,6 +321,7 @@
     "config.canopen_rated_torque": 319,
     "telemetry.can_ep_events": 320,
     "telemetry.can_tx_aborted": 321,
-    "system.reset_cause_flags": 322
+    "system.reset_cause_flags": 322,
+    "action.erase_config": 323
   }
 }

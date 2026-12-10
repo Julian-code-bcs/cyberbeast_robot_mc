@@ -1023,6 +1023,46 @@
    "ref": "L_D"
   },
   {
+   "index": 8192,
+   "sub": 5,
+   "name": "prefs_loaded",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "prefs.loaded"
+  },
+  {
+   "index": 8192,
+   "sub": 6,
+   "name": "prefs_sequence",
+   "type": "uint32",
+   "access": "ro",
+   "ref": "prefs.sequence"
+  },
+  {
+   "index": 8192,
+   "sub": 7,
+   "name": "pre_calibrated",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "PRE_CALIBRATED"
+  },
+  {
+   "index": 8192,
+   "sub": 8,
+   "name": "gear_ratio",
+   "type": "real32",
+   "access": "ro",
+   "ref": "GR"
+  },
+  {
+   "index": 8192,
+   "sub": 9,
+   "name": "max_phase_current",
+   "type": "real32",
+   "access": "ro",
+   "ref": "I_MAX"
+  },
+  {
    "index": 8200,
    "sub": 1,
    "name": "velocity_loop_kp",
@@ -1243,6 +1283,15 @@
    "type": "uint32",
    "access": "ro",
    "ref": "can_diag_tx_aborted"
+  },
+  {
+   "index": 8208,
+   "sub": 0,
+   "name": "erase_config",
+   "type": "uint32",
+   "access": "rw",
+   "io": true,
+   "default": "0"
   },
   {
    "index": 24639,
@@ -1728,6 +1777,7 @@
  "includes": [
   "user_config.h",
   "timing.h",
-  "can_diag.h"
+  "can_diag.h",
+  "preference_writer.h"
  ]
 }

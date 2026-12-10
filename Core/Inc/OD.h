@@ -226,6 +226,11 @@ typedef struct {
         float32_t torque_constant;
         float32_t phase_resistance;
         float32_t phase_inductance;
+        uint32_t prefs_loaded;
+        uint32_t prefs_sequence;
+        uint8_t pre_calibrated;
+        float32_t gear_ratio;
+        float32_t max_phase_current;
     } x2000_pole_pairs;
     struct {
         uint8_t highestSub_indexSupported;
@@ -273,6 +278,7 @@ typedef struct {
         uint32_t error_passive_events;
         uint32_t tx_aborted;
     } x200F_can_tec;
+    uint32_t x2010_erase_config;
     uint16_t x603F_error_code;
     uint16_t x6040_controlword;
     uint16_t x6041_statusword;
@@ -358,6 +364,7 @@ extern OD_ATTR_RAM OD_RAM_t OD_RAM;
 /* Application callback entries (register with OD_extension_init) */
 extern OD_extension_t OD_ext_H1010;
 extern OD_extension_t OD_ext_H1011;
+extern OD_extension_t OD_ext_H2010;
 
 /*******************************************************************************
     OD entry macros
@@ -401,61 +408,62 @@ extern OD_extension_t OD_ext_H1011;
 #define OD_ENTRY_H200C &OD->list[36]
 #define OD_ENTRY_H200E &OD->list[37]
 #define OD_ENTRY_H200F &OD->list[38]
-#define OD_ENTRY_H603F &OD->list[39]
-#define OD_ENTRY_H6040 &OD->list[40]
-#define OD_ENTRY_H6041 &OD->list[41]
-#define OD_ENTRY_H605A &OD->list[42]
-#define OD_ENTRY_H605B &OD->list[43]
-#define OD_ENTRY_H605C &OD->list[44]
-#define OD_ENTRY_H605D &OD->list[45]
-#define OD_ENTRY_H605E &OD->list[46]
-#define OD_ENTRY_H6060 &OD->list[47]
-#define OD_ENTRY_H6061 &OD->list[48]
-#define OD_ENTRY_H6062 &OD->list[49]
-#define OD_ENTRY_H6064 &OD->list[50]
-#define OD_ENTRY_H6065 &OD->list[51]
-#define OD_ENTRY_H6066 &OD->list[52]
-#define OD_ENTRY_H6067 &OD->list[53]
-#define OD_ENTRY_H6068 &OD->list[54]
-#define OD_ENTRY_H606B &OD->list[55]
-#define OD_ENTRY_H606C &OD->list[56]
-#define OD_ENTRY_H606D &OD->list[57]
-#define OD_ENTRY_H606E &OD->list[58]
-#define OD_ENTRY_H6071 &OD->list[59]
-#define OD_ENTRY_H6072 &OD->list[60]
-#define OD_ENTRY_H6073 &OD->list[61]
-#define OD_ENTRY_H6074 &OD->list[62]
-#define OD_ENTRY_H6075 &OD->list[63]
-#define OD_ENTRY_H6076 &OD->list[64]
-#define OD_ENTRY_H6077 &OD->list[65]
-#define OD_ENTRY_H6078 &OD->list[66]
-#define OD_ENTRY_H6079 &OD->list[67]
-#define OD_ENTRY_H607A &OD->list[68]
-#define OD_ENTRY_H607C &OD->list[69]
-#define OD_ENTRY_H607D &OD->list[70]
-#define OD_ENTRY_H607E &OD->list[71]
-#define OD_ENTRY_H607F &OD->list[72]
-#define OD_ENTRY_H6080 &OD->list[73]
-#define OD_ENTRY_H6081 &OD->list[74]
-#define OD_ENTRY_H6083 &OD->list[75]
-#define OD_ENTRY_H6084 &OD->list[76]
-#define OD_ENTRY_H6085 &OD->list[77]
-#define OD_ENTRY_H6086 &OD->list[78]
-#define OD_ENTRY_H6087 &OD->list[79]
-#define OD_ENTRY_H608F &OD->list[80]
-#define OD_ENTRY_H6091 &OD->list[81]
-#define OD_ENTRY_H6098 &OD->list[82]
-#define OD_ENTRY_H6099 &OD->list[83]
-#define OD_ENTRY_H609A &OD->list[84]
-#define OD_ENTRY_H60B0 &OD->list[85]
-#define OD_ENTRY_H60B1 &OD->list[86]
-#define OD_ENTRY_H60B2 &OD->list[87]
-#define OD_ENTRY_H60C2 &OD->list[88]
-#define OD_ENTRY_H60C5 &OD->list[89]
-#define OD_ENTRY_H60C6 &OD->list[90]
-#define OD_ENTRY_H60F4 &OD->list[91]
-#define OD_ENTRY_H60FF &OD->list[92]
-#define OD_ENTRY_H6502 &OD->list[93]
+#define OD_ENTRY_H2010 &OD->list[39]
+#define OD_ENTRY_H603F &OD->list[40]
+#define OD_ENTRY_H6040 &OD->list[41]
+#define OD_ENTRY_H6041 &OD->list[42]
+#define OD_ENTRY_H605A &OD->list[43]
+#define OD_ENTRY_H605B &OD->list[44]
+#define OD_ENTRY_H605C &OD->list[45]
+#define OD_ENTRY_H605D &OD->list[46]
+#define OD_ENTRY_H605E &OD->list[47]
+#define OD_ENTRY_H6060 &OD->list[48]
+#define OD_ENTRY_H6061 &OD->list[49]
+#define OD_ENTRY_H6062 &OD->list[50]
+#define OD_ENTRY_H6064 &OD->list[51]
+#define OD_ENTRY_H6065 &OD->list[52]
+#define OD_ENTRY_H6066 &OD->list[53]
+#define OD_ENTRY_H6067 &OD->list[54]
+#define OD_ENTRY_H6068 &OD->list[55]
+#define OD_ENTRY_H606B &OD->list[56]
+#define OD_ENTRY_H606C &OD->list[57]
+#define OD_ENTRY_H606D &OD->list[58]
+#define OD_ENTRY_H606E &OD->list[59]
+#define OD_ENTRY_H6071 &OD->list[60]
+#define OD_ENTRY_H6072 &OD->list[61]
+#define OD_ENTRY_H6073 &OD->list[62]
+#define OD_ENTRY_H6074 &OD->list[63]
+#define OD_ENTRY_H6075 &OD->list[64]
+#define OD_ENTRY_H6076 &OD->list[65]
+#define OD_ENTRY_H6077 &OD->list[66]
+#define OD_ENTRY_H6078 &OD->list[67]
+#define OD_ENTRY_H6079 &OD->list[68]
+#define OD_ENTRY_H607A &OD->list[69]
+#define OD_ENTRY_H607C &OD->list[70]
+#define OD_ENTRY_H607D &OD->list[71]
+#define OD_ENTRY_H607E &OD->list[72]
+#define OD_ENTRY_H607F &OD->list[73]
+#define OD_ENTRY_H6080 &OD->list[74]
+#define OD_ENTRY_H6081 &OD->list[75]
+#define OD_ENTRY_H6083 &OD->list[76]
+#define OD_ENTRY_H6084 &OD->list[77]
+#define OD_ENTRY_H6085 &OD->list[78]
+#define OD_ENTRY_H6086 &OD->list[79]
+#define OD_ENTRY_H6087 &OD->list[80]
+#define OD_ENTRY_H608F &OD->list[81]
+#define OD_ENTRY_H6091 &OD->list[82]
+#define OD_ENTRY_H6098 &OD->list[83]
+#define OD_ENTRY_H6099 &OD->list[84]
+#define OD_ENTRY_H609A &OD->list[85]
+#define OD_ENTRY_H60B0 &OD->list[86]
+#define OD_ENTRY_H60B1 &OD->list[87]
+#define OD_ENTRY_H60B2 &OD->list[88]
+#define OD_ENTRY_H60C2 &OD->list[89]
+#define OD_ENTRY_H60C5 &OD->list[90]
+#define OD_ENTRY_H60C6 &OD->list[91]
+#define OD_ENTRY_H60F4 &OD->list[92]
+#define OD_ENTRY_H60FF &OD->list[93]
+#define OD_ENTRY_H6502 &OD->list[94]
 
 #ifndef OD_ATTR_OD
 #define OD_ATTR_OD

@@ -2480,7 +2480,7 @@
       "type": "uint8",
       "access": "r",
       "get": "state.save_status",
-      "brief": "最近一次写 flash 的结果（save/zero/reset_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败"
+      "brief": "最近一次写 flash 的结果（save/zero/reset_config/erase_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败"
     },
     {
       "name": "system.gear_status",
@@ -2494,7 +2494,7 @@
       "type": "int32",
       "access": "r",
       "get": "can_active_prot()",
-      "brief": "当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST）",
+      "brief": "当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST，2=CANopen）",
       "persist": false
     },
     {
@@ -2651,6 +2651,14 @@
       "brief": "恢复出厂默认值并写入 flash（要求门极关闭；会清掉标定，需重新标定并重启）",
       "require": "!controller.gate_drive_enabled",
       "call": "state.save_status = 0; state.reset_config_pending = 1;"
+    },
+    {
+      "name": "action.erase_config",
+      "type": "void",
+      "access": "w",
+      "brief": "删除配置区（真正的恢复出厂）：擦掉两页配置（0x0807C000/0x0807E000），回读校验后自动重启。重启后 system.prefs_loaded=0、prefs_sequence=0，全部参数走固件默认值（标定/零点/齿槽表一起丢失，旧固件留下的未知记录也清除）。与 action.reset_config 的区别是后者会写一份默认值块。要求门极关闭；失败时旧配置仍保留",
+      "require": "!controller.gate_drive_enabled",
+      "call": "state.save_status = 0; state.erase_config_pending = 1;"
     },
     {
       "name": "action.reboot",

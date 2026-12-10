@@ -2218,8 +2218,15 @@ rmc scan                       # 只听不发：列节点/消息（不会把设�
 rmc probe                      # 监听 + 描述符自检
 rmc backup cfg.json            # persist 参数（描述符里 persist:true）
 rmc restore cfg.json --yes --save
+rmc --protocol legacy  --can-id 3 tree       # 旧 11-bit 协议
+rmc --protocol canopen --can-id 5 tree       # CANopen OD
+rmc --protocol canopen --can-id 5 motion csp --position 0.5 --velocity 30 \
+    --current 4 --duration 3 --enable
 rmc                            # 交互 shell：自动发现设备，以 m0/m1/... 参数树访问
 ```
+
+`--protocol` 三种取值的参数树/动作/运动入口见前面的“CANopen 与 rmc 的传输”和
+`tools/rmc/README.md`；LEGACY/CANopen 不能 `--fd`/`--port`/`--usb`。
 
 - 传输：`--interface slcan|pcan|socketcan|gs_usb|…`；slcan 不经过 python-can
   （自己发 `S8/Y5/M0/A1/O`，支持 CANable 2.0 的 FD）；FD 仲裁域固定 1 Mbit/s
@@ -2662,11 +2669,33 @@ bootloader 自己也可以用同一条 CAN 通路回读校验：`blcan.py read` 
 失败恢复：保存掉电用另一页；擦写失败 `save_status = 3` 且旧页保留；两页都坏
 → 默认值 + `prefs_loaded = 0`，需要重新设置 + 标定。
 
-主动“恢复出厂”：`call action.reset_config`（需门极关闭）——它 = `config_apply_defaults()`
-、`config_apply_limits()`、保存一页，**会连标定一起清掉**（`ppairs`/零点/LUT 回默认），
-`CAN_ID/CAN_PROT/CAN_BAUD` 也回默认（出厂默认 **CYBERBEAST + Classic 1 Mbit/s**），所以保存成功后
-固件会自动重启（0.5 s），之后要重新配 CAN 并重新标定。运行中的 `comm_encoder` 副本
-故意不跟着改：重启前继续用旧标定，比拿全零 LUT 去换相安全。
+主动“恢复出厂”有两种：
+
+- `call action.reset_config`（需门极关闭）—— = `config_apply_defaults()`、
+  `config_apply_limits()`、保存一页。**会连标定一起清掉**（`ppairs`/零点/LUT 回默认），
+  `CAN_ID/CAN_PROT/CAN_BAUD` 也回默认（出厂默认 **CYBERBEAST + Classic 1 Mbit/s**），
+  所以保存成功后固件会自动重启（0.5 s），之后要重新配 CAN 并重新标定。运行中的
+  `comm_encoder` 副本故意不跟着改：重启前继续用旧标定，比拿全零 LUT 去换相安全。
+- `call action.erase_config`（需门极关闭）—— `preference_writer_erase()` 擦掉两页、
+  回读校验全 `0xFF`，成功后自动重启。重启后 `prefs_loaded = 0`、`prefs_sequence = 0`，
+  旧块里的未知记录也一并消失；这是真正的“删除配置区”。擦到一半掉电时另一页仍是
+  完整旧块，下次上电会加载它。
+- 三种协议都有入口：CYBERBEAST/endpoint 是上面两个动作；legacy 是
+  `CAN_OP_CONTROL` 字节 `4 = reset_config`、`5 = erase_config`；CANopen 是
+  `0x1011:01` 写 `"load"`（= reset_config）和厂商对象 `0x2010:00`（VAR）写 `"ERAS"`
+  （= erase_config）。后两者都要求门极关闭，否则静默忽略（SDO ACK 不带状态，
+  主站要先失能再写）。
+
+`rmc factory-reset --yes` 封装了整条流程：动作 → 关闭链路 → 等重启 → 按出厂默认
+（CYBERBEAST / 1 Mbit/s / node 1）重连 → 核对 `prefs_loaded` / `prefs_sequence`。
+`--defaults` 改用 `reset_config`。设备当前不是 CYBERBEAST 时用
+`--protocol legacy|canopen`：rmc 直接发原始帧（LEGACY：`CONTROL=2` + 读
+`CAN_VAR_MODE` 确认停机，再发 5/4；CANopen：读 `0x6041`、必要时写 `0x6040=0`
+失能，再写 `0x2010:00="ERAS"` / `0x1011:01="load"`），随后同样按 CYBERBEAST 出厂
+默认重连核对。
+
+`--protocol` 现在是全局连接选项：LEGACY/CANopen 也有合成描述符，`tree/dump/
+get/set/monitor/backup/restore` 与 `motion` 都能用（见“CANopen 与 rmc 的传输”）。
 
 ## 与 ODrive 端点的对照（缺什么、为什么）
 
@@ -2710,7 +2739,7 @@ bootloader 自己也可以用同一条 CAN 通路回读校验：`blcan.py read` 
 
 | 参数 | 含义 |
 |---|---|
-| `config.can_prot` | `0` = 旧 11-bit 协议，`1` = **CYBERBEAST（默认）** |
+| `config.can_prot` | `0` = 旧 11-bit 协议，`1` = **CYBERBEAST（默认）**，`2` = CANopen |
 | `config.can_baud` | bit/s，默认 `1000000`（Classic 1 Mbit/s）。`≤ 1M`：Classic CAN，该值就是位速率；`> 1M`：CAN FD，仲裁域固定 1 M，数据域 = 该值（支持 2M/4M/5M） |
 | `config.can_hb_ms` | CYBERBEAST 心跳周期（默认 100 ms，0 关闭） |
 | `config.can_tdc` | CAN FD 发送延迟补偿偏移（单位：数据域 tq）。`-1` = 自动（= 数据域 tseg1，默认，与 ODrive / canable2-fw 一致）、`0` = 关闭、`>0` = 手动；只对 FD 生效，下次上电应用 |
@@ -2735,6 +2764,69 @@ CubeMX 的 SysInit 段移到了配置加载之后
 | `can_mit.c` | 旧 11-bit 协议（从 `n32h47x_48x_it.c` 原样搬出） |
 | `can_cyberbeast.c/.h` | CYBERBEAST |
 | `can_cyberbeast_codec.h` | 纯编解码（固件与 host 测试共用） |
+
+旧协议（`can_mit.c`）的 `CAN_OP_CONTROL`（opcode `0x6`）除了原来的
+`1 = motor_mode`、`2 = menu_mode`、`3 = zero`，新增 `4 = reset_config`、
+`5 = erase_config`、`6 = reboot`。4/5 只在门极关闭时置 `state.*_pending`，flash
+操作仍由 `run_fsm_slow()` 在主循环完成；门极使能时直接忽略（主机先发 `2` 停机）。
+6 走 `state.reboot_pending`，同样先回 MENU、0.5 s 后复位。
+CYBERBEAST/CANopen 的对应入口见“配置持久化”一节。
+
+LEGACY 的 CSP/CSV/TORQUE/CURRENT 用 opcode `0x7/0x8/0x9/0xA`。**LEGACY 所有
+浮点/整数字段统一小端**（布局与 CYBERBEAST 的同名 Classic 帧相同，但 CYBERBEAST
+是大端），所以两套协议各自解帧：CYBERBEAST 的 `cb_pos_control/cb_vel_control`
+按大端解，`can_mit.c` 按小端解；解出值后都调 `cb_apply_pos_values/vel_values/
+torque_frame/current_frame` 复用同一套限幅/状态更新，两套协议不会出现限幅/NaN/
+单位处理漂移。
+`rmc --protocol legacy motion csp|csv|torque|current` 用的就是这些帧。
+
+### CANopen（CiA 402）与 rmc 的传输
+
+- **对象字典唯一真源是 `canopen/od.json`**。`make canopen` 生成 `Core/Inc/OD.h`、
+  `Core/Src/OD.c`、`canopen/robot_mc.eds`，以及 rmc 的
+  `tools/rmc/rmc/canopen_od.py`；`make check` 会同时校验四份是否过期。
+- rmc 的 CANopen 链路（`tools/rmc/rmc/canopen.py`）：
+  - SDO **expedited + segmented**（`0x100A` 字符串、任意 >4 字节对象）；
+  - `od.x<index>.<name>` 暴露全量 OD，常用对象有别名
+    （`config.vel_gain`/`pos_gain`/`i_max`/`gr`、`telemetry.position`/`v_bus`、
+    `cia402.controlword`/`statusword`/`target_position`、`timing.total_max` …）；
+    `telemetry.position/velocity/torque/v_bus/i_bus/*_temp` 是**派生量**，按
+    `0x608F`/`0x6076`/`0x200B` 换算成 SI；
+  - `action.save/reset_config/erase_config/reboot/clear_fault/nmt_start/nmt_stop`
+    直接写 OD/NMT；`action.motor_mode/idle_mode` 走 CiA 402 使能/失能链。
+- `rmc motion csp|csv` 用默认 PDO 映射：RPDO2 `0x300+node` = `<HBi`
+  （控制字/模式/目标位置），RPDO3 `0x400+node` = `<HBi`（目标速度），
+  RPDO4 `0x500+node` = `<HBh`（目标转矩）；每个周期发 RPDO + SYNC，
+  TPDO1 `0x180+node` / TPDO2 `0x280+node` 取状态。**主站改默认映射时要同步改
+  `canopen.py` 的 COB-ID/布局。**
+- 新增的厂商对象：`0x2000:05 prefs_loaded`、`:06 prefs_sequence`、`:07
+  pre_calibrated`、`:08 gear_ratio`、`:09 max_phase_current`。它们让 rmc 在
+  CANopen 下也能核对恢复出厂状态、按 GR 换算输出轴单位、默认取 `I_MAX`。
+- 恢复出厂：`0x1011:01="load"` / `0x2010:00="ERAS"`（见上一节）。
+
+**台架实测（固件 1.1.4，MZW55 / GR 9 / 24 V / CANable COM7，2026-12-09/10）**：
+
+| 协议 | 项目 | 结果 |
+|---|---|---|
+| LEGACY | `tree/get/scan`、`CONTROL=1/2` | 版本 1.01、模式 2/门极 true、回 0/false；`scan` 能识别节点 |
+| LEGACY | `motion csp`（0.05 输出转，1 A，10 RPM，1 s） | 目标 2.257 rad → 实测 2.259 rad，50 样本 / 49.9 Hz，`fault=0`，自动回 MENU |
+| LEGACY | `motion csv`（10 RPM，1 A，1 s） | 峰值 1.147 rad/s，`fault=0` |
+| LEGACY | `motion torque` 0.18 N·m（输出轴，0.5 s） | 正方向加速到 26 rad/s，`fault=0`（旧字节序会满反向） |
+| LEGACY | `motion current` 1 A（0.2 s） | 正方向加速到 30 rad/s，`fault=0` |
+| CANopen | `tree/get` 别名 | `config.gr=9`、`config.vel_gain=1.397`、`telemetry.position/v_bus/mos_temp` 正常；`statusword=0x240` |
+| CANopen | `motion csp`（0.05 输出转，1 A，10 RPM，1 s） | 目标 3.592 rad → 实测 3.59277 rad，49 样本 / 47.6 Hz，`fault=0`，回 Switch On Disabled |
+| CANopen | `motion csv`（10 RPM，1 A，1 s） | 峰值 1.143 rad/s，`fault=0` |
+| 两者 | `factory-reset --protocol ... --yes` | 擦两页后重启回 CYBERBEAST/1M/node 1，`prefs_loaded=false`、`sequence=0` |
+
+⚠ 台架发现并修掉一个 LEGACY 竞态：新建 `LegacyLink` 时 `SET_REPLY_FORMAT` 的应答
+可能比下一次 `READ_VARS` 先到，`scan` 曾把位置 1.94 当成“版本 1.94”。现在
+`SET_REPLY_FORMAT` / 写命令 / `CONTROL` 之后都会等 10 ms 再清接收
+（`_settle_drain()`），`scan` 读回正确的 1.01。
+⚠ 恢复出厂再用 `rmc restore` 把标定写回后，**多圈位置要再重启一次**才由双编
+（`config.gear_ref_valid`）接上；单次 erase 重启期间 `turns` 是 0，`restore` 不会
+重算它。双编的绝对量程只有 ±0.5 输出圈，擦除/恢复后多圈坐标可能整体差整数个
+输出圈（24.12 rad 恢复成 −1.01 rad = 24.12 − 4×2π）；`pre_calibrated=true`、
+`e_zero`/`m_zero` 都对，电机可直接运动，但需要绝对输出圈数的应用要先重新回零。
 
 `n32h47x_48x_it.c` 的 `can_tx_rx()` 只做：`can_proto_tick()` + 每周期最多取 2 帧
 → `can_proto_rx()`。**控制帧**（MIT/CSP/CSV/TORQUE/CURRENT、START/STOP/SAVE/
@@ -2993,7 +3085,10 @@ python tools/flash_jlink.py --bin build/motorcontrol.bin   # GNU 构建产物也
 | 13 | 旧描述符 CRC | 状态 7 |
 | 14 | `call action.reboot` | 应答先返回，~0.5 s 后重启；门极在复位前已关闭 |
 | 15 | `call action.reset_config`（先记下 `prefs_sequence`） | `save_status = 1`、序号 +1；`config.e_zero/ppairs` 回默认；**随后自动重启**，重启后 `prefs_loaded = true`、`config.can_prot = 1` / `can_baud = 1000000`（出厂默认）并重新标定 |
-| 16 | 门极使能时 `call action.reset_config` | `status 6`（`EP_ERR_STATE`），`save_status` 不变，配置不动 |
+| 15a | `call action.erase_config`（先记下 `prefs_sequence`） | `save_status = 1`；**随后自动重启**，重启后 `prefs_loaded = false`、`prefs_sequence = 0`、`config.pre_calibrated = false`（重新标定） |
+| 15b | `rmc factory-reset --yes` | 动作受理 → 设备重启 → 自动按 CYBERBEAST/1M/node 1 重连，回读 `prefs_loaded=false` 并提示重新标定 |
+| 15c | CANopen：`0x2010:00` 写 `"ERAS"`（先失能） | 同 15a，重启后节点回到 CYBERBEAST |
+| 16 | 门极使能时 `call action.reset_config` / `action.erase_config` | `status 6`（`EP_ERR_STATE`），`save_status` 不变，配置不动 |
 | 17 | 空闲态 `set command.t_ff 5` 后 `call action.motor_mode` | 门极使能后 `telemetry.t_ff = 0`（进入模式时清零），电机不窜动 |
 | 18 | 插 USB，设备管理器 | 出现 COM 口（CDC）**和**一个 vendor interface；两者同时可用 |
 | 19 | `rmc --port COMx tree` | 和改复合描述符之前一致（ASCII 菜单也能用） |

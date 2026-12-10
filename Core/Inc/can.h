@@ -110,10 +110,18 @@ typedef struct{
  * 0x3 SET_TFF           M->S    [t_ff f32]                      clamped to +/-TORQUE_FS (config.mit_tau_max); resets timeout; telemetry reply
  * 0x4 SET_REPLY_FORMAT  M->S    [var_id_a][var_id_b]            sets telemetry reply content (RAM, not saved); telemetry reply
  * 0x5 READ_VARS         M->S    [var_id_a][var_id_b] or [var_id] one-shot read; telemetry reply; does NOT reset timeout
- * 0x6 CONTROL           M->S    [CAN_CTRL_x]                    enter motor mode / menu mode / zero
- * 0xF TELEMETRY         S->M    [f32 a][f32 b]                  reply to opcodes 1-5, sent with ID = (0xF<<7)|CAN_ID,
+ * 0x6 CONTROL           M->S    [CAN_CTRL_x]                    motor(1) / menu(2) / zero(3) /
+ *                                                               reset_config(4) / erase_config(5) / reboot(6)
+ * 0x7 POS_CONTROL       M->S    8B [f32 pos_deg LE][i16 rpm LE][i16 0.1A LE]  same layout as CYBERBEAST CSP Classic;
+ *                                                               telemetry reply (reply format)
+ * 0x8 VEL_CONTROL       M->S    8B [f32 rpm LE][f32 motor A LE]  same layout as CYBERBEAST CSV; telemetry reply
+ * 0x9 TORQUE_CONTROL    M->S    4B [f32 motor N-m LE]            same semantics as CYBERBEAST 0x03; telemetry reply
+ * 0xA CURRENT_CONTROL   M->S    4B [f32 motor A LE]              same semantics as CYBERBEAST 0x04; telemetry reply
+ * 0xF TELEMETRY         S->M    [f32 a][f32 b]                  reply to opcodes 1-5/7-A, sent with ID = (0xF<<7)|CAN_ID,
  *                                                               so the sender is identified by the ID bits
  * ------------------------------------------------------------------------ */
+/* ⚠ LEGACY 的所有浮点/整数字段统一小端（0x0 的打包位域按原协议）；
+ * CYBERBEAST 的 29-bit 帧是大端。 */
 #define CAN_OPCODE(stdid)		((stdid) >> 7)
 #define CAN_NODE_ID(stdid)		((stdid) & 0x7F)
 
@@ -124,12 +132,19 @@ typedef struct{
 #define CAN_OP_SET_REPLY_FORMAT	0x4
 #define CAN_OP_READ_VARS		0x5
 #define CAN_OP_CONTROL			0x6
+#define CAN_OP_POS_CONTROL		0x7
+#define CAN_OP_VEL_CONTROL		0x8
+#define CAN_OP_TORQUE_CONTROL	0x9
+#define CAN_OP_CURRENT_CONTROL	0xA
 #define CAN_OP_TELEMETRY		0xF
 
 /* CAN_OP_CONTROL command bytes */
 #define CAN_CTRL_MOTOR_MODE		1
 #define CAN_CTRL_MENU_MODE		2
 #define CAN_CTRL_ZERO			3
+#define CAN_CTRL_RESET_CONFIG	4	// 恢复出厂默认值并保存（要求门极关闭）
+#define CAN_CTRL_ERASE_CONFIG	5	// 删除配置区：擦两页 + 重启（要求门极关闭）
+#define CAN_CTRL_REBOOT			6	// 普通重启（先回菜单关门极，0.5 s 后复位）
 
 /* In-payload opcode for float reads within the legacy protocol (any legacy
  * frame shorter than 8 bytes; kept for compatibility with READ_VARS masters

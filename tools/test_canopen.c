@@ -22,6 +22,7 @@
 #include "CANopen.h"
 #include "OD.h"
 #include "timing.h"
+#include "preference_writer.h"
 
 /* Backing store for the configuration macros referenced by the generated OD
  * (canopen/od.json "ref" entries).  The firmware defines these in main.c. */
@@ -35,6 +36,9 @@ uint8_t  can_diag_rec;
 uint8_t  can_diag_lec;
 uint32_t can_diag_ep_events;
 uint32_t can_diag_tx_aborted;
+/* 0x2000:05..07 的 ref 条目：prefs / PRE_CALIBRATED 在固件里由 main.c 定义。 */
+PreferenceWriter prefs;
+uint8_t pre_calibrated_flag;
 
 /* ---- stub CAN driver ---------------------------------------------------- */
 

@@ -593,8 +593,17 @@ void pack_telemetry_reply(CANTxMessage *msg, uint8_t var_a, uint8_t var_b){
 /// Returns 0 (and leaves the outputs unusable) if either is NaN,
 /// so garbage frames can't inject NaN into the control loop
 int can_unpack_two_floats(const can_frame_t *f, float *a, float *b){
-    memcpy(a, &f->data[0], sizeof(float));
-    memcpy(b, &f->data[4], sizeof(float));
+    /* LEGACY 所有多字节量统一小端；按字节组装，避免依赖主机字节序 */
+    uint32_t ua = (uint32_t)f->data[0]
+                | ((uint32_t)f->data[1] << 8)
+                | ((uint32_t)f->data[2] << 16)
+                | ((uint32_t)f->data[3] << 24);
+    uint32_t ub = (uint32_t)f->data[4]
+                | ((uint32_t)f->data[5] << 8)
+                | ((uint32_t)f->data[6] << 16)
+                | ((uint32_t)f->data[7] << 24);
+    memcpy(a, &ua, sizeof(float));
+    memcpy(b, &ub, sizeof(float));
     return !(isnan(*a) || isnan(*b));
     }
 

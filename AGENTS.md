@@ -57,7 +57,8 @@ Two equivalent builds produce the same firmware:
   virtual 总线，不需要硬件）+ `tools/canopen_test.py selftest`（CANopen/CiA 402
   帧级自测：virtual 总线上放一台按固件行为写的假从站，走 NMT/SDO/PDO/状态机走位/
   五种模式/故障复位，39 项断言；需要 `pip install python-can`）；
-  `make hosttest-rmc` 跑 `tools/rmc/tests`（rmc 包的属性树/补全/backup 测试，
+  `make hosttest-rmc` 跑 `tools/rmc/tests`（rmc 包的属性树/补全/backup、LEGACY
+  合成树 + CSP/CSV 帧、CANopen OD + segmented SDO + RPDO/SYNC 测试，
   需要 `pip install pytest python-can`）。
   ⚠ The startup vector table must match the device IRQ numbering — a mismatch silently
   misroutes every ISR (keep it in sync if you ever edit it).
@@ -85,7 +86,8 @@ Two equivalent builds produce the same firmware:
   fake devices on a virtual bus) covers the host tools' CAN transport and the
   CANopen frame layer; `make hosttest-rmc`
   (`tools/rmc/tests`, needs `pytest`) covers the `rmc` package (proxy tree,
-  tab completion, backup/restore, CLI parsing).
+  tab completion, backup/restore, CLI parsing, LEGACY/CANopen transport and
+  `motion`).
   Everything else is verified by a clean build + bench testing by the maintainer
   (`tools/cb_bench.py` drives the CYBERBEAST platform over slcan: `--stage-a/-b/-c/-c-static/-d`,
   `--reset-test`, `--timeout-test`; `tools/csv_csp_test.py` drives the velocity/position
@@ -488,7 +490,7 @@ Invariants carried from upstream — keep them:
   也指向它 —— 改 `svm()`/`DTC_*` 时一处改完即可。
 - `config.pre_calibrated` 是**进电机模式的前置条件**：三层门禁
   （endpoint `require` / `cb_start_motor()` / `run_fsm()` 兜底）。标定完成时置 1，
-  进标定或 `action.reset_config` 清 0。别为了"方便调试"把它默认设 1。
+  进标定、`action.reset_config` 或 `action.erase_config` 都会清 0。别为了"方便调试"把它默认设 1。
 
 ## 标定
 
@@ -659,14 +661,23 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   TPDO3 = 错误码+错误寄存器+模式（**类型 255 + 100 ms 事件定时器**）；
   TPDO4 默认关闭（COB-ID bit31=1）。**RPDO 用 1（SYNC）是有意的**：CSP/CSV/CST 本来
   就是周期同步模式，主站必须发 SYNC；不发 SYNC 的主站请把 `0x1400:02` 改成 255。
+- **rmc 的 CANopen 传输**：`tools/gen_canopen_od.py` 除 OD/EDS 外还生成
+  `tools/rmc/rmc/canopen_od.py`（`make canopen` / `make check` 一起校验），
+  `rmc --protocol canopen` 用 SDO expedited + segmented 读写整张 OD；常用对象
+  有 `config.*`/`telemetry.*`/`cia402.*`/`timing.*` 别名。
+  `0x2000:05/06/07` = `prefs_loaded`/`prefs_sequence`/`pre_calibrated`，
+  `:08 gear_ratio`、`:09 max_phase_current`（rmc 的输出轴单位换算与默认电流）。
+  改默认 PDO 映射要同步改 `tools/rmc/rmc/canopen.py` 的 COB-ID/布局。
 - **单位**：`config.canopen_pos_units`（默认 65536）是**每输出轴转**的用户单位数，
   `0x608F` 直接报它、`0x6091` 报 1:1（齿轮比折进单位定义，避免 65536/GR 的小数）；
   转矩类对象（`0x6071/72/74/77`）是 `config.canopen_rated_torque`（0 = 跟随
   `TORQUE_FS`）的**千分比**。改这些参数只影响 CANopen 的换算，不动控制律。
-- **持久化**：不用 `CO_storage`；`0x1010` 写 `0x65766173`("save") → `state.save_pending`，
-  `0x1011` 写 `0x64616F6C`("load") → `state.reset_config_pending`（与
+- **持久化**：不用 `CO_storage`；`0x1010:01` 写 `0x65766173`("save") → `state.save_pending`，
+  `0x1011:01` 写 `0x64616F6C`("load") → `state.reset_config_pending`（与
   `action.reset_config` 同义，会重启），两者都在 `canopen_app.c` 的回调里，flash 仍由
-  `run_fsm_slow()` 在门极关闭时写。保护阈值（`0x200A`）与节点号（`0x200E`）是**只读镜像**，
+  `run_fsm_slow()` 在门极关闭时写。厂商对象 `0x2010:00 erase_config`（VAR）写
+  `0x53415245`("ERAS") → `state.erase_config_pending`（真擦两页 + 重启，
+  等价 `action.erase_config`），同样要求门极关闭，否则静默忽略。保护阈值（`0x200A`）与节点号（`0x200E`）是**只读镜像**，
   防止主站通过 SDO 关掉保护或把节点号改到失联；要改走 endpoint/菜单。
 - **`0x200C` ISR 预算镜像**（只读，`ref` 直指 `isr_timing.*`，经
   `ISR_TIMING_OD()` 去掉 volatile）：:1 `total_max`、:2 `seg_can_max`、:3 `seg_fsm_max`、
@@ -878,14 +889,22 @@ Zadig 装 WinUSB（CDC 不受影响）。
   它们的范围是运行期决定的（`range_dynamic: true`），描述符里不发 `min`/`max`。
 - 上位机：`rmc`（PyPI 包 **`robotmc`**，源码 `tools/rmc/`；`tools/mc_ep.py` 是
   转发到它的弃用 shim）：`tree|get|set|call|dump|monitor|probe|scan|backup|restore|
-  liveplotter`，不带子命令进 IPython shell，启动时发现 CAN/USB 设备，按
+  factory-reset|erase-config|reset-config|motion|liveplotter`。**`--protocol
+  cyberbeast|legacy|canopen` 是全局选项**：LEGACY/CANopen 也有合成描述符
+  （`rmc/legacy.py` 内置表、`rmc/canopen_od.py` 由 `od.json` 生成），
+  `tree/get/set/monitor/backup/restore/motion` 与 CYBERBEAST 用法相同；
+  恢复出厂在 legacy/canopen 下走原始帧。LEGACY 的 `CAN_VAR_VERSION` 只有
+  major+0.01*minor，rmc 不伪造 revision，shell 显示 `1.1.x`（完整版本用
+  CYBERBEAST/CANopen 读 endpoint）。
+  不带子命令进 IPython shell，启动时发现 CAN/USB 设备，按
   `system.serial_number` 分配稳定的 `m0/m1/...` 参数树名称；`m0.config.i_max` 读、
   赋值写，`m0.action.save()`，`m0.<TAB>` 补全。CAN 多节点共享同一 adapter。
   （`--interface slcan|pcan|socketcan|…`；**出货板没有 USB 座，客户只走这条**）。
   同一套命令也支持开发板上的 `--port COMx`（CDC）和 `--usb`（vendor interface）。
-  工具会先下载描述符，再按名字收发。CAN 侧走 CYBERBEAST 的
+  工具会先下载描述符，再按名字收发。CYBERBEAST 走
   `PARAM_READ/WRITE` + 描述符 `0x24/0x25`，**没有 status 字节、写 ACK 不带成败**，
-  所以 `set` 一律读回。CAN 传输的硬件无关回归测试是
+  所以 `set` 一律读回；LEGACY 用 `READ_VARS/SET_PV/SET_GAINS/SET_TFF/CONTROL`；
+  CANopen 用 SDO expedited + segmented。CAN 传输的硬件无关回归测试是
   `python tools/test_mc_ep_can.py`（`make hosttest-py`）和 `tools/rmc/tests`
   （`make hosttest-rmc`），见 `docs/DEV.md` "测试"。
 - **网页版 `tools/rmc/web`**：同一套 CYBERBEAST 协议的纯静态前端（WebSerial → SLCAN →
@@ -941,7 +960,7 @@ Zadig 装 WinUSB（CDC 不受影响）。
 `FDCAN_Start()` 之前。改 `can_tdc` 后要重启才生效。
 
 CAN 传输层已实现（`can_proto.c` 分发 + `can_cyberbeast.c`）：`config.can_prot`
-选协议（0=旧 11-bit，1=CYBERBEAST），`config.can_baud` 选物理层（≤1M Classic，
+选协议（0=旧 11-bit，1=CYBERBEAST，2=CANopen，见下一节），`config.can_baud` 选物理层（≤1M Classic，
 >1M CAN FD：仲裁域固定 1M、数据域=该值），**出厂默认 = CYBERBEAST @ 1 Mbit/s
 （Classic）**，**都只在下次上电生效**；
 `system.can_prot_active` / `system.can_fd` 报告实际运行值。消息 RAM、滤波器、
@@ -951,6 +970,13 @@ SysInit 段）。
 
 - CYBERBEAST 用 **29-bit 扩展帧**；旧协议用 11-bit 标准帧 `(opcode<<7)|node_id`。
   两套**不共存**（各装自己的滤波器），由 `can_prot` 二选一。
+  旧协议的 `CAN_OP_CONTROL` 新增 `4 = reset_config`、`5 = erase_config`、
+  `6 = reboot`（4/5 门极关闭才置标志，flash 仍由主循环写；6 走 `reboot_pending`），
+  另新增 `0x7 POS_CONTROL` / `0x8 VEL_CONTROL` / `0x9 TORQUE_CONTROL` /
+  `0xA CURRENT_CONTROL`。**LEGACY 所有浮点/整数字段统一小端**（CYBERBEAST 是大端），
+  载荷布局与 CYBERBEAST 同名 Classic 帧相同；`can_mit.c` 按小端解出值后调
+  `cb_apply_pos_values/vel_values/torque_frame/current_frame`，见 `docs/DEV.md`
+  的 CAN 一节。
 - `0x20/0x21/0x24/0x25` 直接复用 `endpoint_handler()` / `endpoint_json`；
   参数值小端、帧头大端。描述符流式发送在**主循环**（`can_proto_poll()`，2 帧/ms），
   不要在 ISR 里发；`can_cyberbeast_codec.h` 是 pure codec，`make hosttest` 覆盖。
@@ -1006,6 +1032,12 @@ SysInit 段）。
   调用——**不要把它改回空函数**，否则 OTA 每 4 s 被复位一次，永远写不完。
 - **保存**：仍只由 `save_preferences()` 在门极关闭时执行；序列化在关中断
   之前完成，关中断只覆盖擦除 + 编程。掉电时另一页仍是完整旧块。
+- **删除配置区（真恢复出厂）**：`preference_writer_erase()` 擦掉两页并回读校验
+  全 `0xFF`，只在 `run_fsm_slow()` 里、门极关闭时执行。入口是
+  `action.erase_config`（CYBERBEAST/endpoint）、legacy `CAN_OP_CONTROL=5`、
+  CANopen `0x2010:00` 写 `"ERAS"`。成功后 `loaded=0, sequence=0` 并自动重启；
+  与 `action.reset_config`（写一份默认块）不同，旧块的未知记录也一起清除。
+  擦到一半掉电时另一页仍是完整旧块。上位机入口 `rmc factory-reset --yes`。
 - 产测/OTA 前后可用 `system.config_schema`、`system.prefs_sequence`、
   `system.prefs_loaded` 核对；描述符里带 `persist: true` 的端点可做
   主机侧 backup/restore。

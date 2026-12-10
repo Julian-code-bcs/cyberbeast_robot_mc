@@ -9,6 +9,8 @@
   rmc monitor telemetry.i_q telemetry.position --rate 100
   rmc scan | probe
   rmc backup cfg.json | restore cfg.json [--yes] [--save]
+  rmc factory-reset --yes            # 恢复出厂：删除配置区（擦两页）+ 重启
+  rmc factory-reset --defaults --yes # 恢复出厂：写默认值（不擦配置页）
   rmc liveplotter telemetry.position --window 10
   rmc flash build/robot_mc.bin      # CAN OTA（进 OpenBootloader → 擦/写/校验 → 跳回 App）
   rmc recover build/robot_mc.bin    # 变砖恢复：持续发 SYNC 抓握手窗口再刷机
@@ -91,6 +93,10 @@ def _add_connection_args(parser, suppress=False):
     parser.add_argument("--tty-baudrate", type=int,
                         default=115200 if not suppress else argparse.SUPPRESS,
                         help="slcan 串口速率（默认 115200，适配器固件固定值）")
+    parser.add_argument("--protocol", choices=("cyberbeast", "legacy", "canopen"),
+                        default=argparse.SUPPRESS,
+                        help="CAN 上运行的协议（默认 cyberbeast；legacy/canopen 只支持 "
+                             "Classic，不能用 --fd/--port/--usb）")
     parser.add_argument("-v", "--verbose", action="count",
                         default=argparse.SUPPRESS if suppress else 0)
 
@@ -156,6 +162,40 @@ def build_parser():
     p.add_argument("file")
     p.add_argument("--yes", action="store_true", help="真的写入（默认只显示 diff）")
     p.add_argument("--save", action="store_true", help="写完后调用 action.save")
+
+    def add_reset_args(p, defaults, allow_defaults=False):
+        p.add_argument("--yes", action="store_true", help="确认执行（不可逆）")
+        if allow_defaults:
+            p.add_argument("--defaults", action="store_true",
+                           help="只写默认值（action.reset_config），不擦配置页")
+        p.add_argument("--no-verify", action="store_true",
+                       help="不等待重启、不自动重连核对")
+        p.add_argument("--wait", type=float, default=3.0,
+                       help="等待设备重启的秒数（默认 3）")
+        p.set_defaults(reset_defaults=defaults)
+
+    add_reset_args(add("factory-reset",
+                       "恢复出厂并重启：默认删除配置区（action.erase_config）"),
+                   False, allow_defaults=True)
+    add_reset_args(add("erase-config", "删除配置区（action.erase_config）并重启"), False)
+    add_reset_args(add("reset-config", "写出厂默认值（action.reset_config）并重启"), True)
+
+    p = add("motion", "走 CSP/CSV（CYBERBEAST / LEGACY / CANopen 都支持；会动电机）")
+    p.add_argument("mode", choices=("csp", "csv", "torque", "current"),
+                   help="csp = 位置，csv = 速度，torque/current = 转矩/电流")
+    p.add_argument("--position", type=float, default=None,
+                   help="目标位置（输出轴转；省略 = 保持当前位置，仅 csp）")
+    p.add_argument("--velocity", type=float, default=0.0,
+                   help="目标速度（输出轴 RPM；csv）或 CSP 的速度限幅")
+    p.add_argument("--torque", type=float, default=0.0,
+                   help="目标转矩（输出轴 N·m；torque）")
+    p.add_argument("--current", type=float, default=None,
+                   help="电流限幅（电机端 A；默认读 config.i_max）")
+    p.add_argument("--duration", type=float, default=3.0, help="运动时长秒（默认 3）")
+    p.add_argument("--rate", type=float, default=50.0, help="命令频率 Hz（默认 50）")
+    p.add_argument("--enable", action="store_true",
+                   help="真的使能电机（不加只打印计划/只读检查）")
+    p.add_argument("--csv", default=None, help="把采样写成 CSV 文件")
 
     def add_liveplotter(name, help_text):
         p = sub.add_parser(name, parents=[common], help=help_text)
@@ -240,10 +280,16 @@ def connection_kwargs(args):
     port = _get(args, "port", None)
     use_usb = bool(_get(args, "usb", False))
     timeout = _get(args, "timeout", 1.0)
+    protocol = _get(args, "protocol", "cyberbeast")
     if port and use_usb:
         raise EpError("--port 和 --usb 只能选一个")
     if bool(_get(args, "can", False)) and (port or use_usb):
         raise EpError("--can 与 --port/--usb 互斥")
+    if protocol != "cyberbeast":
+        if port or use_usb:
+            raise EpError("--protocol %s 只走 CAN：去掉 --port/--usb" % protocol)
+        if bool(_get(args, "fd", False)):
+            raise EpError("--protocol %s 只支持 Classic（去掉 --fd）" % protocol)
     if port:
         return {"port": port, "timeout": timeout, "baud": _get(args, "baud", 115200)}
     if use_usb:
@@ -266,6 +312,7 @@ def connection_kwargs(args):
         "master_id": _get(args, "master_id", DEFAULT_CAN_MASTER_ID),
         "timeout": timeout,
         "tty_baudrate": _get(args, "tty_baudrate", 115200),
+        "protocol": protocol,
     }
 
 
@@ -357,9 +404,11 @@ def cmd_scan(args):
     kwargs = connection_kwargs(args)
     if kwargs.get("port") or kwargs.get("usb"):
         raise EpError("scan 只在 --can 下可用")
+    protocol = kwargs.get("protocol", "cyberbeast")
     kwargs.pop("timeout", None)
-    by_source = ops.scan(args.seconds, **kwargs)
-    ops.print_scan(by_source, kwargs.get("node_id"))
+    kwargs.pop("protocol", None)
+    by_source = ops.scan(args.seconds, protocol=protocol, **kwargs)
+    ops.print_scan(by_source, kwargs.get("node_id"), protocol=protocol)
     return 0
 
 
@@ -393,6 +442,40 @@ def cmd_restore(dev, args):
         else:
             print("固件没有 action.save。", file=sys.stderr)
     return 0
+
+
+def cmd_factory_reset(dev, args):
+    from .reset import factory_reset, raw_factory_reset
+
+    mode = "defaults" if (getattr(args, "defaults", False)
+                          or getattr(args, "reset_defaults", False)) else "erase"
+    if not args.yes:
+        if mode == "erase":
+            print("这是不可逆操作：擦除两页配置（0x0807C000/0x0807E000），"
+                  "重启后参数/零点/标定全部回到默认值。", file=sys.stderr)
+        else:
+            print("这是不可逆操作：把出厂默认值写进 flash，重启后参数/零点/标定"
+                  "全部回到默认值。", file=sys.stderr)
+        print("确认后加 --yes 再执行。", file=sys.stderr)
+        return 2
+    protocol = _get(args, "protocol", "cyberbeast")
+    if protocol != "cyberbeast":
+        raw_factory_reset(protocol, connection_kwargs(args), mode=mode,
+                          wait=args.wait, verify=not args.no_verify, log=print)
+        return 0
+    factory_reset(dev, mode=mode, wait=args.wait, verify=not args.no_verify, log=print)
+    return 0
+
+
+def cmd_motion(dev, args):
+    from . import motion
+
+    return motion.run(
+        dev, args.mode,
+        position=args.position, velocity=args.velocity,
+        torque=args.torque, current=args.current,
+        duration=args.duration, rate=args.rate,
+        enable=args.enable, csv_path=args.csv, log=print)
 
 
 def cmd_liveplotter(dev, args):
@@ -487,6 +570,8 @@ def _bench_wait_mode(dev, want, timeout=2.0):
 
 
 def cmd_bench(args):
+    if _get(args, "protocol", "cyberbeast") != "cyberbeast":
+        raise EpError("bench 只支持 CYBERBEAST；用 motion 走 LEGACY/CANopen")
     """一条总线 + 一个读线程：SDO 走 CanLink，控制帧走实时层。"""
     import math
     import time
@@ -970,6 +1055,13 @@ def main(argv=None):
         except KeyboardInterrupt:
             return 0
 
+    # 恢复出厂是破坏性操作：没带 --yes 时先打印警告，连设备都不打开。
+    # legacy/canopen 也不需要 endpoint 描述符，走 raw 路径（不打开 CYBERBEAST 链路）。
+    if cmd in ("factory-reset", "erase-config", "reset-config"):
+        if (not getattr(args, "yes", False)
+                or _get(args, "protocol", "cyberbeast") != "cyberbeast"):
+            return cmd_factory_reset(None, args)
+
     dev = None
     try:
         # probe 必须先能监听/诊断，不能被“描述符读取失败”挡在门外
@@ -985,7 +1077,11 @@ def main(argv=None):
             "probe": cmd_probe,
             "backup": cmd_backup,
             "restore": cmd_restore,
+            "factory-reset": cmd_factory_reset,
+            "erase-config": cmd_factory_reset,
+            "reset-config": cmd_factory_reset,
             "liveplotter": cmd_liveplotter,
+            "motion": cmd_motion,
         }
         handler = handlers.get(cmd)
         if handler is None:

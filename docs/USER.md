@@ -188,7 +188,9 @@ python tools/slcan_cb.py --port COM7 --cyberbeast-classic
 `--can` 走 CYBERBEAST 协议的 SDO（`PARAM_READ`/`PARAM_WRITE`）和描述符流
 （`0x24/0x25`），命令和参数名与 `--port`/`--usb` 完全一样。前提：
 
-- `config.can_prot = 1`（CYBERBEAST，出厂默认；旧 11-bit 协议**没有** endpoint 访问）；
+- `config.can_prot` 决定设备当前跑哪套协议，`--protocol` 必须与它一致：
+  `1 = CYBERBEAST`（出厂默认）、`0 = LEGACY`、`2 = CANopen`。三者 rmc 都能读
+  参数树（LEGACY/CANopen 用 rmc 内置/OD 生成的合成描述符，见下）；
 - 速率：
   - **Classic**（出厂默认）：`--bitrate` = `config.can_baud`（1 Mbit/s）；
   - **CAN FD**（`config.can_baud` 为 2M/4M/5M）：固件把**仲裁域固定成 1 Mbit/s**，
@@ -230,6 +232,61 @@ rmc --interface slcan --channel COM3 --fd --data-bitrate 5000000 tree
   恢复（用 USB）：
   `rmc --port COMx get telemetry.can_tec`（>128 就是中招了）→
   `rmc --port COMx call action.reboot`。
+
+#### LEGACY 与 CANopen
+
+设备切到另外两种协议后，加 `--protocol` 即可，参数名尽量与 CYBERBEAST 对齐：
+
+```bash
+# LEGACY（config.can_prot=0）：11-bit、Classic、节点号=config.can_id
+rmc --protocol legacy --can-id 3 --bitrate 1000000 tree
+rmc --protocol legacy --can-id 3 get telemetry.position
+rmc --protocol legacy --can-id 3 set command.p_des 1.0
+rmc --protocol legacy --can-id 3 call action.motor_mode
+
+# CANopen（config.can_prot=2）：11-bit、Classic、节点号=config.can_id
+rmc --protocol canopen --can-id 5 --bitrate 1000000 tree
+rmc --protocol canopen --can-id 5 get config.vel_gain
+rmc --protocol canopen --can-id 5 set config.vel_gain 20
+rmc --protocol canopen --can-id 5 get cia402.statusword
+rmc --protocol canopen --can-id 5 call action.save
+```
+
+- LEGACY 的 `telemetry.*` / 只读 `config.*` 是 rmc 用 `READ_VARS` 轮询出来的
+  （一次一个/两个浮点，比 CYBERBEAST 慢）；`command.p_des/v_des/kp/kd/t_ff`
+  可写；`action.motor_mode/idle_mode/zero/reset_config/erase_config/reboot`
+  都有对应帧。
+- CANopen 的 `od.x<index>.<name>` 暴露整个对象字典；常用对象有别名
+  （`config.vel_gain` / `config.pos_gain` / `config.i_max` / `config.gr` /
+  `telemetry.position` / `cia402.controlword` / `timing.total_max` …）。
+  写 `0x1010:01="save"` 等价 `action.save`；`0x1011:01="load"` / `0x2010:00="ERAS"`
+  就是恢复出厂。
+- LEGACY/CANopen **只支持 Classic**（不能 `--fd`），也不能 `--port`/`--usb`
+  （USB 是另一条 endpoint 链路，见上）。切换设备协议用 CYBERBEAST：
+  `rmc set config.can_prot 0|1|2` → `action.save` → `action.reboot`。
+
+#### 一条命令走 CSP/CSV（三种协议通用）
+
+```bash
+# 先 dry-run：只读检查，不使能、不发控制帧
+rmc --protocol legacy --can-id 3 motion csp --position 0.5 --velocity 30 --current 3
+
+# 真动：位置 0.5 转（输出轴）、速度限幅 30 RPM、电流限幅 3 A（电机端）
+rmc --protocol legacy --can-id 3 motion csp --position 0.5 --velocity 30 \
+    --current 3 --duration 3 --rate 50 --enable
+
+# 速度模式：60 RPM
+rmc --protocol canopen --can-id 5 motion csv --velocity 60 --current 4 \
+    --duration 3 --enable --csv run.csv
+```
+
+- 单位统一：`--position` 输出轴转、`--velocity` 输出轴 RPM、`--torque`
+  输出轴 N·m、`--current` 电机端 A。
+- 不加 `--enable` 不会使能；退出/异常自动回 MENU（关栅）或 CANopen 失能。
+- CYBERBEAST 用控制帧；LEGACY 用固件新增的 `0x7/0x8/0x9/0xA`；CANopen 用
+  RPDO2/3/4 + SYNC，状态从 TPDO1/2 取。
+- **LEGACY 的所有浮点/整数字段统一小端**（与旧的 `SET_PV/SET_GAINS/SET_TFF`
+  一致），CYBERBEAST 是大端；`rmc` 会按各协议自动打包/解包，用户不用关心。
 
 ## 2. 读写参数
 
@@ -288,9 +345,11 @@ rmc get system.serial_number         # 十进制
   构建。启动横幅（`Firmware Version Number: 2.3.0`）报的也是同一组数。
 - 老协议的 CAN 版本变量（`CAN_VAR_VERSION`）仍然是 float32，编码为
   `major + 0.01×minor`（本版 `2.3.0` → `2.03`，读作 "V2.03"；minor 可以 0–99）。
-  修订号不进 float，需要时读 `system.fw_version_revision`。因为协议里那个位置
-  就是浮点数，所以只能用这种打包方式 —— 用 `0.1` 的话 minor ≥ 10 会进位到整数
-  部分（`2.10` 变成 `3.0`）。
+  修订号不进 float，所以 **LEGACY 下没有 revision/unreleased**：`rmc` 会显示
+  `1.1.x`（不会伪造成 `1.1.0`）；需要完整版本时用 CYBERBEAST/CANopen 读
+  `system.fw_version_revision` / `unreleased`，或走 `--usb` endpoint。因为协议里
+  那个位置就是浮点数，所以只能用这种打包方式 —— 用 `0.1` 的话 minor ≥ 10 会进位
+  到整数部分（`2.10` 变成 `3.0`）。
 - **`system.serial_number`** 是芯片 96 位唯一 ID 的低 64 位，**每个芯片不同**，
   适合当设备指纹（多台设备同一条总线上区分、日志/标定记录归档）。
   它不依赖 EEPROM，所以换固件/整片擦除都不会变。
@@ -346,6 +405,9 @@ rmc call action.zero          # 当前位置设为零点并保存
 rmc call action.clear_fault   # 等价于 action.idle_mode
 rmc call action.reboot        # 重启（应答发出后 ~0.5 s 复位）
 rmc call action.reset_config  # 恢复出厂默认值并保存
+rmc call action.erase_config  # 删除配置区（擦两页）并重启
+rmc factory-reset --yes       # 同上，一条命令：擦两页 → 重启 → 按出厂默认重连核对
+rmc factory-reset --defaults --yes  # 改用 action.reset_config（只写默认值）
 ```
 
 `action.idle_mode` 会停机并清故障，是正常的"急停"用法。
@@ -414,6 +476,35 @@ rmc call action.idle_mode
 `system.save_status`（1 成功 / 3 写失败，写失败时**不会**重启，默认值只在 RAM 里）。
 运行中的编码器副本仍用
 旧标定，直到重启才换成默认值——这是故意的（拿全零 LUT 去换相不安全）。
+
+**`action.erase_config`（删除配置区，真正的恢复出厂）**：擦掉两页配置
+（`0x0807C000`/`0x0807E000`）并回读校验，然后重启。与 `action.reset_config` 的区别：
+
+| | `reset_config` | `erase_config` |
+|---|---|---|
+| flash 上 | 写一份**默认值块** | 两页全擦空 |
+| 重启后 `system.prefs_loaded` | `true` | `false` |
+| `system.prefs_sequence` | +1 | `0` |
+| 旧固件的未知记录 | 保存时透传 | 一起清掉 |
+
+两者都要求门极关闭、都会清空标定（`config.pre_calibrated=false`）。推荐直接用
+`rmc factory-reset --yes`（默认擦两页；`--defaults` 改用 `reset_config`）：它会等
+设备重启后按出厂默认（CYBERBEAST / 1 Mbit/s / node 1）重连，核对
+`prefs_loaded`/`prefs_sequence`，并提示重新标定。没有 `--yes` 时只打印警告，
+不会连接设备。
+
+`rmc` 也能在设备当前不是 CYBERBEAST 时直接恢复出厂（不需要先切协议；
+`--protocol` 是全局选项，`tree/get/set/motion` 也用它）：
+
+```bash
+rmc factory-reset --yes --protocol legacy  --can-id 3 --bitrate 1000000
+rmc factory-reset --yes --protocol canopen --can-id 5 --bitrate 1000000
+```
+
+LEGACY 会先发 `CONTROL=menu` 并读 `CAN_VAR_MODE` 确认已停机，再发
+`CONTROL=5`（擦除）或 `4`（写默认值）；CANopen 先读 `0x6041`，必要时写
+`0x6040=0` 失能，再写 `0x2010:00="ERAS"` 或 `0x1011:01="load"`。两者完成后设备
+都会回到出厂默认（CYBERBEAST / 1 Mbit/s / node 1），`rmc` 会自动按这套参数重连核对。
 
 **`action.reboot`**：先回菜单（关门极）再在 0.5 s 后复位，配置按 flash 里已保存的值
 重新加载。没保存过的改动会丢——先 `action.save` 再 `action.reboot`。
@@ -774,7 +865,7 @@ rmc get telemetry.ld_lq_diff    # Ld-Lq
 （状态一直停在 IDLE）。以下情况会重新变成 0：
 
 - 进入标定模式（哪怕中途失败）；
-- `action.reset_config`（恢复出厂默认值）。
+- `action.reset_config` / `action.erase_config` / `rmc factory-reset`（恢复出厂）。
 
 所以"换了板子 / 整片擦除 / 恢复默认值后电机使能不了"是**正常行为**：重新
 `call action.calibrate` 即可。也可以手工 `set config.pre_calibrated 1` 跳过检查

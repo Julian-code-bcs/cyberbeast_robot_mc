@@ -300,9 +300,9 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `system.config_schema` | 117 | uint16 | r |  | — | — | 否 | 配置记录的格式版本（PREFS_SCHEMA），用于升级迁移 |
 | `system.prefs_loaded` | 70 | bool | r |  | — | — | 否 | 是否从 flash 成功加载过配置 |
 | `system.inertia_status` | 153 | uint8 | r |  | — | — | 否 | 惯量标定状态：0 未跑 / 1 运行中（约 3 s：连测 3 次取中位 + 进出电机模式）/ 2 成功（结果在 config.inertia）/ 3 关节本来就在动 / 4 突破电流超时（卡住或摩擦过大）/ 5 台阶太短（样本不足）或超时 / 6 激励不足（斜率不可信）/ 7 进不了电机模式 |
-| `system.save_status` | 119 | uint8 | r |  | — | — | 否 | 最近一次写 flash 的结果（save/zero/reset_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败 |
+| `system.save_status` | 119 | uint8 | r |  | — | — | 否 | 最近一次写 flash 的结果（save/zero/reset_config/erase_config/标定共用）：0 未执行、1 成功、2 因门极使能跳过、3 写失败 |
 | `system.gear_status` | 205 | int8 | r |  | — | — | 否 | 最近一次齿轮式双编动作的结果：0 未执行、1 成功、-1 齿数/方向配置非法、-2 还没有参考（先 action.gear_capture）、-3 副编码器没响应、-4 门极使能时被拒绝 |
-| `system.can_prot_active` | 123 | int32 | r |  | — | — | 否 | 当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST） |
+| `system.can_prot_active` | 123 | int32 | r |  | — | — | 否 | 当前生效的 CAN 协议（0=旧 11-bit，1=CYBERBEAST，2=CANopen） |
 | `system.can_fd` | 124 | bool | r |  | — | — | 否 | 当前是否以 CAN FD 运行 |
 | `system.usb_proto` | 297 | int32 | r |  | — | — | 否 | 当前实际运行的 USB CDC 协议（0=native，1=SLCAN）；与 config.usb_proto 对应，但只有重启后才更新 |
 | `system.slcan_state` | 298 | int32 | r |  | — | — | 否 | SLCAN 通道状态：0=关闭，1=打开，2=监听（L/M1） |
@@ -328,6 +328,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `action.motor_mode` | 75 | function | w |  | — | — | 否 | 进入电机模式（仅菜单状态，且 config.pre_calibrated 必须为 true） |
 | `action.calibrate` | 76 | function | w |  | — | — | 否 | 进入标定（相序/极对数、编码器零位与 LUT、R/L/Ld-Lq/磁链；仅菜单状态）。成功后自动置 config.pre_calibrated 并保存；失败不写 flash 且保持未标定 |
 | `action.reset_config` | 126 | function | w |  | — | — | 否 | 恢复出厂默认值并写入 flash（要求门极关闭；会清掉标定，需重新标定并重启） |
+| `action.erase_config` | 323 | function | w |  | — | — | 否 | 删除配置区（真正的恢复出厂）：擦掉两页配置（0x0807C000/0x0807E000），回读校验后自动重启。重启后 system.prefs_loaded=0、prefs_sequence=0，全部参数走固件默认值（标定/零点/齿槽表一起丢失，旧固件留下的未知记录也清除）。与 action.reset_config 的区别是后者会写一份默认值块。要求门极关闭；失败时旧配置仍保留 |
 | `action.reboot` | 127 | function | w |  | — | — | 否 | 重启控制器（应答发出后约 0.5 s 复位，配置按已保存的值重新加载） |
 | `action.enter_dfu_mode` | 180 | function | w |  | — | — | 否 | 先应答、约 0.5 s 后复位并跳进 ROM DFU 引导程序（之后约 2 s 跳转，USB 会重新枚举）。与串口菜单的 'd' 同义，用于救砖/整片烧写；配置与标定是否保留取决于下载的地址范围（只写 app 区就保留） |
 | `action.enter_bootloader_mode` | 242 | function | w |  | — | — | 否 | 先应答、约 0.5 s 后复位并停在 0x08000000 的 OpenBootloader（CAN 500 kbit/s、Classic 8 字节帧、握手 ID 0x128；不会再自动跳回 App）。与串口菜单的 'b' 同义，用于 CAN OTA；只擦写 app 区（0x08008000 起）时配置/零点/标定全部保留。进不去（app 区已写坏）时让 CAN 工具循环发 SYNC 帧再上电，200 ms 窗口内握手成功同样能停在 bootloader 里 |

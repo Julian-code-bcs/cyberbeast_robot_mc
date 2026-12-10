@@ -10,6 +10,7 @@
 #include "user_config.h"
 #include "timing.h"
 #include "can_diag.h"
+#include "preference_writer.h"
 
 /*******************************************************************************
     OD data
@@ -199,7 +200,7 @@ OD_RAM_t OD_RAM = {
         .object8 = 0,
     },
     .x2000_pole_pairs = {
-        .highestSub_indexSupported = 4,
+        .highestSub_indexSupported = 9,
     },
     .x2008_velocity_loop_kp = {
         .highestSub_indexSupported = 3,
@@ -225,6 +226,7 @@ OD_RAM_t OD_RAM = {
     .x200F_can_tec = {
         .highestSub_indexSupported = 5,
     },
+    .x2010_erase_config = 0,
     .x603F_error_code = 0,
     .x6040_controlword = 0,
     .x6041_statusword = 0,
@@ -304,6 +306,7 @@ OD_RAM_t OD_RAM = {
 
 OD_extension_t OD_ext_H1010;
 OD_extension_t OD_ext_H1011;
+OD_extension_t OD_ext_H2010;
 
 /*******************************************************************************
     OD object descriptors
@@ -341,13 +344,14 @@ typedef struct {
     OD_obj_record_t o_1A01_object1[9];
     OD_obj_record_t o_1A02_object1[9];
     OD_obj_record_t o_1A03_object1[9];
-    OD_obj_record_t o_2000_pole_pairs[5];
+    OD_obj_record_t o_2000_pole_pairs[10];
     OD_obj_record_t o_2008_velocity_loop_kp[4];
     OD_obj_record_t o_200A_fet_temp_lo[7];
     OD_obj_record_t o_200B_mos_temperature[5];
     OD_obj_record_t o_200C_isr_total_max[9];
     OD_obj_record_t o_200E_node_id[3];
     OD_obj_record_t o_200F_can_tec[6];
+    OD_obj_var_t o_2010_erase_config;
     OD_obj_var_t o_603F_error_code;
     OD_obj_var_t o_6040_controlword;
     OD_obj_var_t o_6041_statusword;
@@ -1320,6 +1324,36 @@ static CO_PROGMEM ODObjs_t ODObjs = {
             .attribute = ODA_SDO_R | ODA_MB,
             .dataLength = 4
         },
+        {
+            .dataOrig = &( prefs.loaded ),
+            .subIndex = 5,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( prefs.sequence ),
+            .subIndex = 6,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( PRE_CALIBRATED ),
+            .subIndex = 7,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+        {
+            .dataOrig = &( GR ),
+            .subIndex = 8,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( I_MAX ),
+            .subIndex = 9,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
     },
     .o_2008_velocity_loop_kp = {
         {
@@ -1536,6 +1570,11 @@ static CO_PROGMEM ODObjs_t ODObjs = {
             .attribute = ODA_SDO_R | ODA_MB,
             .dataLength = 4
         },
+    },
+    .o_2010_erase_config = {
+        .dataOrig = &OD_RAM.x2010_erase_config,
+        .attribute = ODA_SDO_RW | ODA_MB,
+        .dataLength = 4
     },
     .o_603F_error_code = {
         .dataOrig = &OD_RAM.x603F_error_code,
@@ -1925,13 +1964,14 @@ static OD_ATTR_OD OD_entry_t ODList[] = {
     {0x1A01, 0x09, ODT_REC, &ODObjs.o_1A01_object1, NULL},
     {0x1A02, 0x09, ODT_REC, &ODObjs.o_1A02_object1, NULL},
     {0x1A03, 0x09, ODT_REC, &ODObjs.o_1A03_object1, NULL},
-    {0x2000, 0x05, ODT_REC, &ODObjs.o_2000_pole_pairs, NULL},
+    {0x2000, 0x0A, ODT_REC, &ODObjs.o_2000_pole_pairs, NULL},
     {0x2008, 0x04, ODT_REC, &ODObjs.o_2008_velocity_loop_kp, NULL},
     {0x200A, 0x07, ODT_REC, &ODObjs.o_200A_fet_temp_lo, NULL},
     {0x200B, 0x05, ODT_REC, &ODObjs.o_200B_mos_temperature, NULL},
     {0x200C, 0x09, ODT_REC, &ODObjs.o_200C_isr_total_max, NULL},
     {0x200E, 0x03, ODT_REC, &ODObjs.o_200E_node_id, NULL},
     {0x200F, 0x06, ODT_REC, &ODObjs.o_200F_can_tec, NULL},
+    {0x2010, 0x01, ODT_VAR, &ODObjs.o_2010_erase_config, NULL},
     {0x603F, 0x01, ODT_VAR, &ODObjs.o_603F_error_code, NULL},
     {0x6040, 0x01, ODT_VAR, &ODObjs.o_6040_controlword, NULL},
     {0x6041, 0x01, ODT_VAR, &ODObjs.o_6041_statusword, NULL},

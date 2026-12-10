@@ -549,7 +549,7 @@ class CanBusManager:
              bitrate=DEFAULT_CAN_BITRATE, fd=False,
              data_bitrate=DEFAULT_CAN_DATA_BITRATE,
              node_id=DEFAULT_CAN_NODE_ID, master_id=DEFAULT_CAN_MASTER_ID,
-             timeout=1.0, tty_baudrate=115200):
+             timeout=1.0, tty_baudrate=115200, protocol="cyberbeast"):
         if not channel:
             channel = guess_can_channel(interface)
         key = self._key(interface, channel, bitrate, fd, data_bitrate, tty_baudrate)
@@ -560,6 +560,16 @@ class CanBusManager:
             else:
                 bus = PyCanBus(interface, channel, bitrate, fd, data_bitrate)
             self._buses[key] = bus
+        if protocol == "legacy":
+            from ..legacy import LegacyLink
+            return LegacyLink(interface=interface, channel=channel, bitrate=bitrate,
+                              node_id=node_id, tty_baudrate=tty_baudrate,
+                              timeout=timeout, bus=bus)
+        if protocol == "canopen":
+            from ..canopen import CanopenLink
+            return CanopenLink(interface=interface, channel=channel, bitrate=bitrate,
+                               node_id=node_id, tty_baudrate=tty_baudrate,
+                               timeout=timeout, bus=bus)
         return CanLink(interface=interface, channel=channel, bitrate=bitrate,
                        fd=fd, data_bitrate=data_bitrate, node_id=node_id,
                        master_id=master_id, timeout=timeout,

@@ -926,6 +926,28 @@ extern uint32_t _reboot_cookie;
 		 }
 	 }
 
+	 /* endpoint action.erase_config（真删除配置区）：擦掉两页，重启后 prefs_loaded=0、
+	  * 全部参数走默认值。与 reset_config 的区别是不写默认块，旧块里的未知记录也一起消失。
+	  * 和 reset_config 一样只在主循环、门极关闭时做，成功后走下面的 reboot 块。 */
+	 if(fsmstate->erase_config_pending){
+		 fsmstate->erase_config_pending = 0;
+		 if(!controller.gate_drive_enabled){
+			 fsmstate->save_status = preference_writer_erase(&prefs) ? 1 : 3;
+			 if(fsmstate->save_status == 1){
+				 myprintf("\r\n  Config pages erased; rebooting with defaults\r\n");
+				 myprintf("  Recalibrate and save afterwards\r\n");
+				 fsmstate->reboot_pending = 1;
+			 }
+			 else{
+				 myprintf("\r\n  Config erase failed - the previous block is still in flash\r\n");
+			 }
+		 }
+		 else{
+			 fsmstate->save_status = 2;
+			 myprintf("\r\n  Erase skipped: gate drive is enabled\r\n");
+		 }
+	 }
+
 	 /* endpoint action.reboot / action.enter_dfu_mode / action.enter_bootloader_mode：
 	  * 应答已经发完（调用者已返回）才复位。用控制 ISR 的 loop_count 计时，不在主循环里
 	  * 阻塞。先回菜单：由控制 ISR 走 fsm_enter_state() 把门极关掉，0.5 s 后才真正复位，
