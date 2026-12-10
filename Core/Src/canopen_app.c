@@ -10,6 +10,8 @@
  *   0x64616F6C ("load") -> state.reset_config_pending
  * 0x2010:00 is the vendor "delete the config pages" command (a VAR):
  *   0x53415245 ("ERAS") -> state.erase_config_pending (erase both pages + reboot)
+ * 0x2011:00 is the vendor "run calibration" command (a VAR):
+ *   0x494C4143 ("CALI") -> CALIBRATION_MODE (progress readable at 0x2012)
  * The value itself is still stored in the OD array (OD_writeOriginal), so a
  * master can read back what it wrote.
  */
@@ -22,6 +24,7 @@
 #include "OD.h"
 #include "can.h"
 #include "foc.h"
+#include "fsm.h"
 #include "main.h"
 #include "structs.h"
 #include "user_config.h"
@@ -29,6 +32,7 @@
 #define OD_SIGNATURE_SAVE   0x65766173u   /* "save" */
 #define OD_SIGNATURE_LOAD   0x64616F6Cu   /* "load" */
 #define OD_SIGNATURE_ERASE  0x53415245u   /* "ERAS" */
+#define OD_SIGNATURE_CALIB  0x494C4143u   /* "CALI" */
 
 static ODR_t od_write_save(OD_stream_t *stream, const void *buf, OD_size_t count,
                            OD_size_t *countWritten)
@@ -85,6 +89,27 @@ static ODR_t od_write_erase_config(OD_stream_t *stream, const void *buf, OD_size
     return ret;
 }
 
+static ODR_t od_write_calibrate(OD_stream_t *stream, const void *buf, OD_size_t count,
+                                OD_size_t *countWritten)
+{
+    ODR_t ret = OD_writeOriginal(stream, buf, count, countWritten);
+    if ((ret != ODR_OK) || (count < 4u)) {
+        return ret;
+    }
+
+    uint32_t signature;
+    memcpy(&signature, buf, sizeof(signature));
+    if (signature == OD_SIGNATURE_CALIB) {
+        /* 进标定要求门极已关且停在菜单态（CiA 402 未使能）——和 endpoint 的
+         * action.calibrate 同一前置条件。在线标定期间门极是开的，所以重复写
+         * 会被这里挡掉，不会重入。 */
+        if (!controller.gate_drive_enabled && (state.state == MENU_MODE)) {
+            request_fsm_state(&state, CALIBRATION_MODE);
+        }
+    }
+    return ret;
+}
+
 void canopen_app_init(void)
 {
     /* Identity: the chip UID's low 32 bits keep 0x1018 stable across reboots. */
@@ -132,4 +157,9 @@ void canopen_app_init(void)
     OD_ext_H2010.read = OD_readOriginal;
     OD_ext_H2010.write = od_write_erase_config;
     (void)OD_extension_init(OD_ENTRY_H2010, &OD_ext_H2010);
+
+    OD_ext_H2011.object = NULL;
+    OD_ext_H2011.read = OD_readOriginal;
+    OD_ext_H2011.write = od_write_calibrate;
+    (void)OD_extension_init(OD_ENTRY_H2011, &OD_ext_H2011);
 }

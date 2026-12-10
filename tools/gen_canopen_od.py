@@ -136,6 +136,17 @@ def max_sub(groups_subs):
     return max(int(e["sub"]) for e in groups_subs)
 
 
+def sub0_value(idx, subs):
+    """sub0 的语义：PDO 映射记录 = 有效映射条目数（CiA 301），其余 RECORD = 最高子索引。
+
+    0x1600/0x1A00 这类对象在 od.json 里固定声明 8 个条目（主站要能重映射到 8 项），
+    但默认只有 2~3 项非零；把 sub0 写成 8 会让"读 sub0 再逐条读"的主站读到 5 个
+    无效条目，EDS 检查器也会报 HighestSubIndex 与内容不符。"""
+    if (0x1600 <= idx <= 0x17FF) or (0x1A00 <= idx <= 0x1BFF):
+        return sum(1 for e in subs if int(str(e.get("default", 0)), 0) != 0)
+    return max_sub(subs)
+
+
 # --------------------------------------------------------------------------- OD.h
 
 
@@ -239,7 +250,7 @@ def emit_source(od, groups):
             c.append("    .x%04X_%s = {%s},\n" % (idx, name, vals))
         else:
             c.append("    .x%04X_%s = {\n" % (idx, name))
-            c.append("        .highestSub_indexSupported = %d,\n" % max_sub(subs))
+            c.append("        .highestSub_indexSupported = %d,\n" % sub0_value(idx, subs))
             for e in subs:
                 if storage_of(e) != "ram":
                     continue
@@ -436,7 +447,7 @@ def emit_eds(od, groups):
             out.append("ObjectType=0x9\nSubNumber=0x%02X\n\n" % (max_sub(subs) + 1))
             out.append("[%04Xsub0]\n" % idx)
             out.append("ParameterName=Highest sub-index supported\nObjectType=0x7\nDataType=0x0005\n")
-            out.append("AccessType=ro\nDefaultValue=%d\nPDOMapping=0\n\n" % max_sub(subs))
+            out.append("AccessType=ro\nDefaultValue=%d\nPDOMapping=0\n\n" % sub0_value(idx, subs))
             for e in subs:
                 out.append("[%04Xsub%X]\n" % (idx, int(e["sub"])))
                 out.append("ParameterName=%s\n" % e["name"])
@@ -488,6 +499,10 @@ RMC_ALIASES = {
     (0x200C, 6): "timing.seg_faults_max",
     (0x200C, 7): "timing.overrun",
     (0x200C, 8): "timing.count",
+    (0x2012, 1): "telemetry.calibration_state",
+    (0x2012, 2): "telemetry.cal_done_ordering",
+    (0x2012, 3): "telemetry.cal_done_encoder",
+    (0x2012, 4): "telemetry.cal_done_rl",
     (0x200E, 1): "config.can_id",
     (0x200E, 2): "config.can_baud",
     (0x200F, 1): "telemetry.can_tec",
@@ -532,6 +547,7 @@ RMC_ACTIONS = [
     ("action.save", "save"),
     ("action.reset_config", "reset_config"),
     ("action.erase_config", "erase_config"),
+    ("action.calibrate", "calibrate"),
     ("action.reboot", "reboot"),
     ("action.clear_fault", "fault_reset"),
     ("action.nmt_start", "nmt_start"),
@@ -591,6 +607,35 @@ def emit_rmc_table(od, groups):
     return "".join(out)
 
 
+def resolve_fw_version(od, root):
+    """把 od.json 里 default 的 "@FW_VERSION@" 占位符换成 main.h 的 FW_VERSION_*。
+
+    固件版本只有 `Core/Inc/main.h` 一处真源（见 AGENTS.md），EDS/OD 的 0x100A
+    不能硬编码，否则每次升版本都会和实际固件脱节（`canopen_test.py odcheck` 会检出）。"""
+    try:
+        with open(os.path.join(root, "Core/Inc/main.h"), encoding="utf-8",
+                  errors="replace") as f:
+            src = f.read()
+    except OSError as e:
+        raise SystemExit("无法读取 Core/Inc/main.h（0x100A 需要固件版本）: %s" % e)
+    parts = []
+    for key in ("MAJOR", "MINOR", "REVISION"):
+        m = re.search(r"#define\s+FW_VERSION_%s\s+(\d+)" % key, src)
+        if not m:
+            raise SystemExit("main.h 里找不到 FW_VERSION_%s（0x100A 需要固件版本）" % key)
+        parts.append(m.group(1))
+    text = ".".join(parts)
+    for o in od["objects"]:
+        d = o.get("default")
+        if isinstance(d, str) and "@FW_VERSION@" in d:
+            o["default"] = d.replace("@FW_VERSION@", text)
+    # 占位符漏进 OD.c/EDS 会让主站读到 "@FW_VERSION@" 这种垃圾字符串
+    left = [o["name"] for o in od["objects"]
+            if isinstance(o.get("default"), str) and "@FW_VERSION@" in o["default"]]
+    if left:
+        raise SystemExit("占位符未被替换：%s" % ", ".join(left))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--od", default="canopen/od.json")
@@ -606,6 +651,8 @@ def main():
     od_path = args.od if os.path.isabs(args.od) else os.path.join(root, args.od)
     with open(od_path, encoding="utf-8") as f:
         od = json.load(f)
+
+    resolve_fw_version(od, root)
 
     groups = group(od["objects"])
     outputs = [

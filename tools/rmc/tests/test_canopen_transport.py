@@ -73,7 +73,7 @@ class FakeCanopenBus(object):
             self.syncs += 1
             self._send_tpdo()
             return
-        if canopen.RX_RPDO2_BASE <= ident <= canopen.RX_RPDO4_BASE + 0x7F:
+        if canopen.RX_RPDO1_BASE <= ident <= canopen.RX_RPDO3_BASE + 0x7F:
             self._rpdo(ident, data)
             return
         if canopen.RX_SDO_BASE <= ident <= canopen.RX_SDO_BASE + 0x7F:
@@ -84,7 +84,7 @@ class FakeCanopenBus(object):
         if len(data) >= 7:
             cw, _mode = struct.unpack_from("<HB", data, 0)
             self._set_controlword(cw)
-            if ident == canopen.RX_RPDO2_BASE + NODE:
+            if ident == canopen.RX_RPDO1_BASE + NODE:
                 target = struct.unpack_from("<i", data, 3)[0]
                 self.values[(0x607A, 0)] = struct.pack("<i", target)
                 self.values[(0x6064, 0)] = struct.pack("<i", target)
@@ -169,6 +169,8 @@ class FakeCanopenBus(object):
             self.actions.append("reset")
         elif (index, sub) == (0x2010, 0):
             self.actions.append("erase")
+        elif (index, sub) == (0x2011, 0):
+            self.actions.append("calibrate")
 
     def recv(self, timeout=0):
         if not self.replies:
@@ -212,6 +214,9 @@ def test_canopen_tree_aliases_and_sdo():
     assert bus.actions[-1] == "save"
     dev.call("action.erase_config")
     assert bus.actions[-1] == "erase"
+    dev.call("action.calibrate")
+    assert bus.actions[-1] == "calibrate"
+    assert bus.values[(0x2011, 0)] == struct.pack("<I", canopen.SDO_SIGNATURE_CALIBRATE)
     dev.call("action.nmt_stop")
     assert bus.sent[-1][0] == canopen.NMT_ID
     assert bus.sent[-1][1] == bytes([canopen.NMT_STOP, NODE])
@@ -234,7 +239,7 @@ def test_canopen_motion_csp_rpdo_and_sync():
     assert bus.syncs >= 3
 
     rpdo = [data for ident, data in bus.rpdo
-            if ident == canopen.RX_RPDO2_BASE + NODE]
+            if ident == canopen.RX_RPDO1_BASE + NODE]
     assert rpdo
     cw, mode, target = struct.unpack_from("<HBi", rpdo[0], 0)
     assert cw == 0x000F
@@ -256,5 +261,5 @@ def test_canopen_motion_dry_run_no_frames():
                enable=False, log=lambda *a: None)
     # 只读检查会发 SDO，但不会发 RPDO/SYNC/控制字
     assert not any(ident in (canopen.SYNC_ID,) or
-                   canopen.RX_RPDO2_BASE <= ident <= canopen.RX_RPDO4_BASE + 0x7F
+                   canopen.RX_RPDO1_BASE <= ident <= canopen.RX_RPDO3_BASE + 0x7F
                    for ident, _data, _ext in bus.sent[before:])

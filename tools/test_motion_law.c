@@ -500,11 +500,11 @@ static void test_limits(void)
 
 /* 自适应窗口最小二乘测速：增量维护的 a/b 必须与直接拟合逐位一致（同一运算
  * 顺序下），窗口加长/缩短/滑动的每一步都不能破坏它。 */
-/* ????????**??**????????y[0] ??????????
- * ? ml_ls_slope ????????? */
+/* 对照实现：不做增量维护，**直接**按定义把 y[0] 当参考点算一遍，
+ * 用来验证 ml_ls_slope 的增量维护没有漂移 */
 static float direct_ls_slope(const int32_t *y, int m, float dt)
 {
-    /* ???p[0] = 0?p[i] = -?_{k<i} y[k] */
+    /* 令 p[0] = 0，p[i] = -Σ_{k<i} y[k] */
     double si = 0.0, sp = 0.0, sii = 0.0, sip = 0.0;
     double p = 0.0;
     for (int i = 0; i < m; i++) {
@@ -512,13 +512,13 @@ static float direct_ls_slope(const int32_t *y, int m, float dt)
         p -= (double)y[i];
     }
     double den = (double)m * sii - si * si;
-    double slope = ((double)m * sip - si * sp) / den;   /* dp/di?i ??? */
-    return (float)(-slope / dt);                        /* ?? = -dp/dt */
+    double slope = ((double)m * sip - si * sp) / den;   /* dp/di，i 为采样序号 */
+    return (float)(-slope / dt);                        /* v = -dp/dt */
 }
 
 static void test_ls_estimator(void)
 {
-    const float dt = 10.0f * DT25;   /* 10 ? 25 us = 0.25 ms ?? */
+    const float dt = 10.0f * DT25;   /* 10 拍 × 25 us = 0.25 ms 窗口 */
     ml_ls_t s;
     int32_t ring[16];
     int head = 0, fill = 0;
@@ -526,7 +526,7 @@ static void test_ls_estimator(void)
 
     ml_ls_reset(&s);
 
-    /* 1) ??????? 1 count = 4000 counts/s */
+    /* 1) 匀速段：1 count/拍 = 4000 counts/s */
     for (int i = 0; i < 48; i++) {
         int32_t y = 1;
         head = (head + 1) % 16; ring[head] = y;
@@ -553,7 +553,7 @@ static void test_ls_estimator(void)
     }
     CHECK_NEAR(ml_ls_slope(&s, dt), 4000.0f, 0.01f);
 
-    /* 2) ???? + ????????????????????? */
+    /* 2) 随机数据 + 随机改窗长，每一步都要与直接拟合一致 */
     int mismatches = 0;
     for (int i = 0; i < 500; i++) {
         seed = seed * 1664525u + 1013904223u;
@@ -586,7 +586,7 @@ static void test_ls_estimator(void)
     }
     CHECK(mismatches == 0);
 
-    /* 3) ?????? -> ????? 0?PLL ????*/
+    /* 3) 计数不变 -> 斜率精确为 0（PLL 做不到）*/
     ml_ls_reset(&s);
     fill = 0;
     head = 0;
@@ -603,14 +603,14 @@ static void test_ls_estimator(void)
     }
     CHECK_NEAR(ml_ls_slope(&s, dt), 0.0f, 0.0f);
 
-    /* 4) ???????????????????? [2, m_max] */
+    /* 4) 窗口随速度自适应，且始终落在 [2, m_max] */
     CHECK_NEAR((float)ml_ls_window(1.0e6f, dt, 1.36f, 0.004f, 512), 2.0f, 1.0f);
     CHECK(ml_ls_window(1.0e4f, dt, 1.36f, 0.004f, 512) > 40);
     CHECK(ml_ls_window(1.0e4f, dt, 1.36f, 0.004f, 512) < 90);
     CHECK(ml_ls_window(0.0f, dt, 1.36f, 0.004f, 512) == 512);
     CHECK(ml_ls_window(1.0e6f, dt, 1.36f, 0.004f, 7) <= 7);
 
-    /* 5) ??????????????????? 1.0??? 0.02 */
+    /* 5) 滞后增益修正：小滞后不衰减，大滞后压到 0.02 */
     CHECK_NEAR(ml_lag_gain_scale(450.0f, 0.0f), 1.0f, 0.0f);
     CHECK_NEAR(ml_lag_gain_scale(450.0f, 0.0005f), 1.0f, 0.0f);
     CHECK(ml_lag_gain_scale(450.0f, 0.010f) < 0.2f);
@@ -620,13 +620,13 @@ static void test_ls_estimator(void)
 
 static void test_fast_pow(void)
 {
-    /* ?? x^(2/3) ? libm powf ???? <3%????????????? */
+    /* 快速 x^(2/3) 相对 libm powf 的误差 <3%（扫整个速度量级） */
     for (float x = 2.83f; x < 1.0e9f; x *= 1.7f) {
         float a = ml_pow_two_thirds(x);
         float b = powf(x, 2.0f / 3.0f);
         CHECK(fabsf(a - b) <= 0.03f * b);
     }
-    /* ?"? powf ?????"????? ?25%??????? ?20%? */
+    /* 用"精确 powf 反解"的参考值比对：允许 25% 偏差，且下限留 20% 余量 */
     const float dt = 10.0f * DT25;
     for (float v = 1.0e2f; v < 1.0e7f; v *= 1.3f) {
         int m = ml_ls_window(v, dt, 1.36f, 0.05f, 1023);

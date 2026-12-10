@@ -10,6 +10,7 @@
 #include "user_config.h"
 #include "timing.h"
 #include "can_diag.h"
+#include "cal_status.h"
 #include "preference_writer.h"
 
 /*******************************************************************************
@@ -25,7 +26,7 @@ OD_RAM_t OD_RAM = {
     .x1007_sync_window_length = 0,
     .x1008_manufacturer_device_name = "robot_mc",
     .x1009_manufacturer_hw_version = "1.0",
-    .x100A_manufacturer_sw_version = "1.1.1",
+    .x100A_manufacturer_sw_version = "1.1.4",
     .x1010_save_all_parameters = {
         .highestSub_indexSupported = 4,
         .save_all_parameters = 1,
@@ -80,18 +81,7 @@ OD_RAM_t OD_RAM = {
         .event_timer = 0,
     },
     .x1600_object1 = {
-        .highestSub_indexSupported = 8,
-        .object1 = 0x60400010,
-        .object2 = 0x60600008,
-        .object3 = 0,
-        .object4 = 0,
-        .object5 = 0,
-        .object6 = 0,
-        .object7 = 0,
-        .object8 = 0,
-    },
-    .x1601_object1 = {
-        .highestSub_indexSupported = 8,
+        .highestSub_indexSupported = 3,
         .object1 = 0x60400010,
         .object2 = 0x60600008,
         .object3 = 0x607A0020,
@@ -101,8 +91,8 @@ OD_RAM_t OD_RAM = {
         .object7 = 0,
         .object8 = 0,
     },
-    .x1602_object1 = {
-        .highestSub_indexSupported = 8,
+    .x1601_object1 = {
+        .highestSub_indexSupported = 3,
         .object1 = 0x60400010,
         .object2 = 0x60600008,
         .object3 = 0x60FF0020,
@@ -112,11 +102,22 @@ OD_RAM_t OD_RAM = {
         .object7 = 0,
         .object8 = 0,
     },
-    .x1603_object1 = {
-        .highestSub_indexSupported = 8,
+    .x1602_object1 = {
+        .highestSub_indexSupported = 3,
         .object1 = 0x60400010,
         .object2 = 0x60600008,
         .object3 = 0x60710010,
+        .object4 = 0,
+        .object5 = 0,
+        .object6 = 0,
+        .object7 = 0,
+        .object8 = 0,
+    },
+    .x1603_object1 = {
+        .highestSub_indexSupported = 2,
+        .object1 = 0x60400010,
+        .object2 = 0x60600008,
+        .object3 = 0,
         .object4 = 0,
         .object5 = 0,
         .object6 = 0,
@@ -156,7 +157,7 @@ OD_RAM_t OD_RAM = {
         .sync_start_value = 0,
     },
     .x1A00_object1 = {
-        .highestSub_indexSupported = 8,
+        .highestSub_indexSupported = 3,
         .object1 = 0x60410010,
         .object2 = 0x60610008,
         .object3 = 0x60640020,
@@ -167,7 +168,7 @@ OD_RAM_t OD_RAM = {
         .object8 = 0,
     },
     .x1A01_object1 = {
-        .highestSub_indexSupported = 8,
+        .highestSub_indexSupported = 3,
         .object1 = 0x60410010,
         .object2 = 0x606C0020,
         .object3 = 0x60770010,
@@ -178,7 +179,7 @@ OD_RAM_t OD_RAM = {
         .object8 = 0,
     },
     .x1A02_object1 = {
-        .highestSub_indexSupported = 8,
+        .highestSub_indexSupported = 3,
         .object1 = 0x603F0010,
         .object2 = 0x10010008,
         .object3 = 0x60610008,
@@ -189,7 +190,7 @@ OD_RAM_t OD_RAM = {
         .object8 = 0,
     },
     .x1A03_object1 = {
-        .highestSub_indexSupported = 8,
+        .highestSub_indexSupported = 0,
         .object1 = 0,
         .object2 = 0,
         .object3 = 0,
@@ -227,6 +228,10 @@ OD_RAM_t OD_RAM = {
         .highestSub_indexSupported = 5,
     },
     .x2010_erase_config = 0,
+    .x2011_calibrate = 0,
+    .x2012_calibration_state = {
+        .highestSub_indexSupported = 4,
+    },
     .x603F_error_code = 0,
     .x6040_controlword = 0,
     .x6041_statusword = 0,
@@ -301,12 +306,13 @@ OD_RAM_t OD_RAM = {
     .x60C6_max_deceleration = 6553600,
     .x60F4_following_error_actual_value = 0,
     .x60FF_target_velocity = 0,
-    .x6502_supported_drive_modes = 0x0000070F,
+    .x6502_supported_drive_modes = 0x00000385,
 };
 
 OD_extension_t OD_ext_H1010;
 OD_extension_t OD_ext_H1011;
 OD_extension_t OD_ext_H2010;
+OD_extension_t OD_ext_H2011;
 
 /*******************************************************************************
     OD object descriptors
@@ -352,6 +358,8 @@ typedef struct {
     OD_obj_record_t o_200E_node_id[3];
     OD_obj_record_t o_200F_can_tec[6];
     OD_obj_var_t o_2010_erase_config;
+    OD_obj_var_t o_2011_calibrate;
+    OD_obj_record_t o_2012_calibration_state[5];
     OD_obj_var_t o_603F_error_code;
     OD_obj_var_t o_6040_controlword;
     OD_obj_var_t o_6041_statusword;
@@ -1576,6 +1584,43 @@ static CO_PROGMEM ODObjs_t ODObjs = {
         .attribute = ODA_SDO_RW | ODA_MB,
         .dataLength = 4
     },
+    .o_2011_calibrate = {
+        .dataOrig = &OD_RAM.x2011_calibrate,
+        .attribute = ODA_SDO_RW | ODA_MB,
+        .dataLength = 4
+    },
+    .o_2012_calibration_state = {
+        {
+            .dataOrig = &OD_RAM.x2012_calibration_state.highestSub_indexSupported,
+            .subIndex = 0,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+        {
+            .dataOrig = &( cal_status_state ),
+            .subIndex = 1,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+        {
+            .dataOrig = &( cal_status_done_ordering ),
+            .subIndex = 2,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+        {
+            .dataOrig = &( cal_status_done_encoder ),
+            .subIndex = 3,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+        {
+            .dataOrig = &( cal_status_done_rl ),
+            .subIndex = 4,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+    },
     .o_603F_error_code = {
         .dataOrig = &OD_RAM.x603F_error_code,
         .attribute = ODA_SDO_R | ODA_MB | ODA_TPDO,
@@ -1972,6 +2017,8 @@ static OD_ATTR_OD OD_entry_t ODList[] = {
     {0x200E, 0x03, ODT_REC, &ODObjs.o_200E_node_id, NULL},
     {0x200F, 0x06, ODT_REC, &ODObjs.o_200F_can_tec, NULL},
     {0x2010, 0x01, ODT_VAR, &ODObjs.o_2010_erase_config, NULL},
+    {0x2011, 0x01, ODT_VAR, &ODObjs.o_2011_calibrate, NULL},
+    {0x2012, 0x05, ODT_REC, &ODObjs.o_2012_calibration_state, NULL},
     {0x603F, 0x01, ODT_VAR, &ODObjs.o_603F_error_code, NULL},
     {0x6040, 0x01, ODT_VAR, &ODObjs.o_6040_controlword, NULL},
     {0x6041, 0x01, ODT_VAR, &ODObjs.o_6041_statusword, NULL},

@@ -41,6 +41,7 @@ SDO_ABORT = 0x80
 SDO_SIGNATURE_ERASE = 0x53415245      # "ERAS"
 SDO_SIGNATURE_LOAD = 0x64616F6C       # "load"
 SDO_SIGNATURE_SAVE = 0x65766173       # "save"
+SDO_SIGNATURE_CALIBRATE = 0x494C4143  # "CALI"
 
 OBJ_DEVICE_TYPE = 0x1000
 OBJ_ERROR_REGISTER = 0x1001
@@ -49,6 +50,8 @@ OBJ_SERIAL_NUMBER = 0x1018
 OBJ_RESTORE_DEFAULTS = 0x1011
 OBJ_SAVE = 0x1010
 OBJ_ERASE_CONFIG = 0x2010
+OBJ_CALIBRATE = 0x2011
+OBJ_CALIBRATION_STATUS = 0x2012
 OBJ_ERROR_CODE = 0x603F
 OBJ_CONTROLWORD = 0x6040
 OBJ_STATUSWORD = 0x6041
@@ -572,6 +575,11 @@ class CanopenLink(DescriptorLink):
         elif action_name == "erase_config":
             stop_if_enabled(bus, node, timeout=self.timeout)
             write_u32(bus, node, OBJ_ERASE_CONFIG, 0, SDO_SIGNATURE_ERASE,
+                      self.timeout)
+        elif action_name == "calibrate":
+            # 固件只在门极关闭且停在菜单态时受理（CiA 402 失能即可）
+            stop_if_enabled(bus, node, timeout=self.timeout)
+            write_u32(bus, node, OBJ_CALIBRATE, 0, SDO_SIGNATURE_CALIBRATE,
                       self.timeout)
         elif action_name == "reboot":
             nmt(bus, node, NMT_RESET_NODE)

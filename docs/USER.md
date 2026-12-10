@@ -261,6 +261,19 @@ rmc --protocol canopen --can-id 5 call action.save
   `telemetry.position` / `cia402.controlword` / `timing.total_max` …）。
   写 `0x1010:01="save"` 等价 `action.save`；`0x1011:01="load"` / `0x2010:00="ERAS"`
   就是恢复出厂。
+- **CANopen 下的标定**（客户出货板没有串口菜单，这是唯一入口）：
+
+  ```bash
+  rmc --protocol canopen --can-id 5 call action.calibrate     # 板子自己转，约 20~30 s
+  rmc --protocol canopen --can-id 5 get telemetry.calibration_state   # 0/1/2/3
+  ```
+
+  等价地写 `0x2011:00 = "CALI"`（`0x494C4143`），进度读 `0x2012:01`
+  （0 未标定 / 1 标定中 / 2 已标定 / 3 失败）+ `:02/:03/:04` 三段完成标志。
+  标定要求**门极关闭、CiA 402 未使能**，否则固件静默忽略；标定成功后
+  `config.pre_calibrated` 自动置 1 并存盘（之后就能使能走位）。
+  标定期间不要发使能，未标定状态会被拒绝（`0x603F = 0x5530` → Fault）。
+  台架上另一条路：`python tools/canopen_test.py calibrate`。
 - LEGACY/CANopen **只支持 Classic**（不能 `--fd`），也不能 `--port`/`--usb`
   （USB 是另一条 endpoint 链路，见上）。切换设备协议用 CYBERBEAST：
   `rmc set config.can_prot 0|1|2` → `action.save` → `action.reboot`。
@@ -284,7 +297,7 @@ rmc --protocol canopen --can-id 5 motion csv --velocity 60 --current 4 \
   输出轴 N·m、`--current` 电机端 A。
 - 不加 `--enable` 不会使能；退出/异常自动回 MENU（关栅）或 CANopen 失能。
 - CYBERBEAST 用控制帧；LEGACY 用固件新增的 `0x7/0x8/0x9/0xA`；CANopen 用
-  RPDO2/3/4 + SYNC，状态从 TPDO1/2 取。
+  RPDO1/2/3 + SYNC，状态从 TPDO1/2 取。
 - **LEGACY 的所有浮点/整数字段统一小端**（与旧的 `SET_PV/SET_GAINS/SET_TFF`
   一致），CYBERBEAST 是大端；`rmc` 会按各协议自动打包/解包，用户不用关心。
 

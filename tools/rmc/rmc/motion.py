@@ -5,7 +5,7 @@
 
 * **CYBERBEAST**：`CyberBeastMaster` 的 CSP/CSV/TORQUE/CURRENT 帧；
 * **LEGACY**：同样的 8/4 字节帧，opcode 0x7/0x8/0x9/0xA；
-* **CANopen**：CiA 402 的 RPDO2/3/4 + SYNC，状态从 TPDO1/2 取。
+* **CANopen**：CiA 402 的 RPDO1/2/3 + SYNC，状态从 TPDO1/2 取。
 
 单位：`--position` 是**输出轴转**，`--velocity` 是**输出轴 RPM**，
 `--torque` 是**输出轴 N·m**，`--current` 是**电机端 A**。固件内部会按
@@ -264,9 +264,9 @@ def _run_canopen(device, mode, target, cfg, duration, rate, csv_path, log):
         started = time.time()
         period = 1.0 / rate if rate > 0 else 0.0
         next_t = time.time()
-        cob = {canopen.MODE_CSP: canopen.RX_RPDO2_BASE,
-               canopen.MODE_CSV: canopen.RX_RPDO3_BASE,
-               canopen.MODE_CST: canopen.RX_RPDO4_BASE}[mode_code] + node
+        cob = {canopen.MODE_CSP: canopen.RX_RPDO1_BASE,
+               canopen.MODE_CSV: canopen.RX_RPDO2_BASE,
+               canopen.MODE_CST: canopen.RX_RPDO3_BASE}[mode_code] + node
         while time.time() - started < duration:
             if mode_code == canopen.MODE_CST:
                 payload = struct.pack("<HBh", 0x000F, mode_code,

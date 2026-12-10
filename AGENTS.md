@@ -656,17 +656,24 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   `canopen_app.c` 用 `OD_extension_init()` 注册）。**`io` 条目读/写全部走回调**，
   想保留原行为要在回调里调 `OD_readOriginal`/`OD_writeOriginal`。
 - **默认 PDO**（`od.json` 里已配好，主站不改映射即可跑）：
-  RPDO1/2/3/4 = 控制字+模式(+目标位置/目标速度/目标转矩)，传输类型 **1（SYNC）**；
+  RPDO1 = 控制字+模式+**目标位置**（CSP）、RPDO2 = 控制字+模式+**目标速度**（CSV）、
+  RPDO3 = 控制字+模式+**目标转矩**（CST）、RPDO4 = 控制字+模式（自定义主站用），
+  传输类型全部 **1（SYNC）**。位置目标放 RPDO1 是与 maxon/Nanotec 一致的行业基线，
+  也让"只用 RPDO1/TPDO1"的主站能同时下位置、回位置；
   TPDO1 = 状态字+模式+实际位置、TPDO2 = 状态字+实际速度+实际转矩（**类型 1，SYNC**）；
   TPDO3 = 错误码+错误寄存器+模式（**类型 255 + 100 ms 事件定时器**）；
   TPDO4 默认关闭（COB-ID bit31=1）。**RPDO 用 1（SYNC）是有意的**：CSP/CSV/CST 本来
   就是周期同步模式，主站必须发 SYNC；不发 SYNC 的主站请把 `0x1400:02` 改成 255。
+  ⚠ 映射记录的 `sub0` 必须写**实际映射条目数**（`gen_canopen_od.py` 的 `sub0_value()`）：
+  对象本身仍声明 8 个子索引供主站重映射，但 `sub0=8` 而只有 2~3 项非零会让主站读到
+  无效条目，EDS 检查器也会报 HighestSubIndex 与内容不符。
 - **rmc 的 CANopen 传输**：`tools/gen_canopen_od.py` 除 OD/EDS 外还生成
   `tools/rmc/rmc/canopen_od.py`（`make canopen` / `make check` 一起校验），
   `rmc --protocol canopen` 用 SDO expedited + segmented 读写整张 OD；常用对象
   有 `config.*`/`telemetry.*`/`cia402.*`/`timing.*` 别名。
   `0x2000:05/06/07` = `prefs_loaded`/`prefs_sequence`/`pre_calibrated`，
-  `:08 gear_ratio`、`:09 max_phase_current`（rmc 的输出轴单位换算与默认电流）。
+  `:08 gear_ratio`、`:09 max_phase_current`（rmc 的输出轴单位换算与默认电流）；
+  `telemetry.calibration_state` / `cal_done_*` 是 `0x2012` 的别名。
   改默认 PDO 映射要同步改 `tools/rmc/rmc/canopen.py` 的 COB-ID/布局。
 - **单位**：`config.canopen_pos_units`（默认 65536）是**每输出轴转**的用户单位数，
   `0x608F` 直接报它、`0x6091` 报 1:1（齿轮比折进单位定义，避免 65536/GR 的小数）；
@@ -679,10 +686,32 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   `0x53415245`("ERAS") → `state.erase_config_pending`（真擦两页 + 重启，
   等价 `action.erase_config`），同样要求门极关闭，否则静默忽略。保护阈值（`0x200A`）与节点号（`0x200E`）是**只读镜像**，
   防止主站通过 SDO 关掉保护或把节点号改到失联；要改走 endpoint/菜单。
+- **标定入口 `0x2011:00 calibrate`**（VAR，`io`）：写 `0x494C4143`("CALI") →
+  `request_fsm_state(&state, CALIBRATION_MODE)`，前置条件是**门极关闭且 FSM 在
+  `MENU_MODE`**（CiA 402 未使能即可），否则静默忽略；标定期间门极是开的，重复写
+  不会重入。进度看 `0x2012`（只读镜像，`ref` 到 `cal_status_*`，由
+  `run_fsm_slow()` 每轮从 FSM 状态与 `comm_encoder_cal.done_*` 更新，**中断零开销**）：
+  `:01 calibration_state`（0 未标定 / 1 标定中 / 2 已标定 / 3 失败）、
+  `:02 done_ordering`、`:03 done_encoder`、`:04 done_rl`。失败时 `:01=3` 且三段标志
+  停在失败的那一段。标定期间**不要发使能**：`PRE_CALIBRATED` 已被清 0，会被
+  `0x5530` 拒绝并进 Fault。台架 `python tools/canopen_test.py calibrate`。
+- **Vendor-ID（`0x1018:01`）保持 0**：CiA 只给自己注册的厂商分配 ID，`0` 表示"未分配"。
+  **不要借用别家的 ID**——它是身份声明，主站组态、LSS 快速扫描（`CO_LSSmaster`
+  匹配 vendorID，且"Vendor ID cannot be skipped"）、资产管理都会据此识别设备。
+  参考实现自身也是 0（CANopenNode 的 `DS301_profile.eds` 模板留空、Zephyr 的
+  `canopennode/example/IO.eds`、CANopenDemo、gocanopen 都是 `VendorNumber=0`）。
+  设备身份由 **`0x1018:02 product_code`（473）+`:03 revision`+`:04 serial`（芯片 UID）**
+  与 `0x1008`/`0x100A` 字符串承担，这些是厂商自定、不需要注册。将来拿到 CiA ID 后
+  改 `od.json` 的默认值 + EDS 的 `VendorNumber` 即可（属于身份数据，发布说明里写清）。
 - **`0x200C` ISR 预算镜像**（只读，`ref` 直指 `isr_timing.*`，经
   `ISR_TIMING_OD()` 去掉 volatile）：:1 `total_max`、:2 `seg_can_max`、:3 `seg_fsm_max`、
   :4 `seg_adc_max`、:5 `seg_enc_max`、:6 `seg_faults_max`、:7 `overrun`、:8 `count`。
-  `tools/canopen_test.py timing` 读它并按预算判定（total≤5600、seg_can≤1400、overrun==0）。
+  `tools/canopen_test.py timing` 读它并按预算判定（硬门禁 `total_max`≤6400 与
+  `overrun`<0.1%；`seg_can_max`≤3200 只是分段参考值，单拍尖峰不代表超预算。
+  6400 = 台架记录的使能负载基线 6155~6368 + 余量，5600 只适用于空闲窗口。
+  ⚠ 节点错误被动时 `can_busoff_service()` 的 INIT 等待/取消发送会把 `seg_can`
+  抬到 2.7 k，所以 `timing` 会同时打印 `0x200F` 的 tec/错误被动/取消发送；
+  台架上出现这种 FAIL 先看那行，别当成控制环回归）。
   生成器的 `includes` 字段让 `OD.c` 自己 `#include "timing.h"`（不要把它放进
   `user_config.h`：会拉进设备头文件，host 测试编不过）。
 - **崩溃现场记录已删除**：`fault_log.c/h`、OD `0x200D`、`.bss.NO_INIT_FAULT`
@@ -729,9 +758,10 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   OD `0x200F`:1..5 与 endpoint `telemetry.can_tec/rec/lec/can_ep_events/can_tx_aborted`
   都指向它们，台架用 `tools/canopen_test.py bus --duration 10` 判 PASS/FAIL。
 - **当前状态**：阶段 A/B/C/D 完成，阶段 E 台架验证已覆盖状态机走位、CSP/CSV/CST/PP/PV
-  跟踪、target-reached、故障→复位，以及与独立实现 `python-canopen` 用我们生成的 EDS 互通。
+  跟踪、target-reached、故障→复位、CANopen 下整机标定（`0x2011`/`0x2012`），
+  以及与独立实现 `python-canopen` 用我们生成的 EDS 互通。
   通信子集 + 完整 CiA 402 对象字典（`0x603F`…`0x60FF`、
-  `0x6502`）+ 厂商区（`0x2000/2008/200A/200B/200C/200E/200F`）+ EDS；`cia402_rt()`
+  `0x6502`）+ 厂商区（`0x2000/2008/200A/200B/200C/200E/200F`、`0x2010/0x2011/0x2012`）+ EDS；`cia402_rt()`
   每毫秒跑状态机并发布测量对象（位置/速度/转矩/电流/母线/温度）。
   **状态机 + CSP/CSV/CST/PP/PV 已实现**（`Core/Src/cia402.c`，纯逻辑在
   `Core/Inc/cia402_law.h`，host 测 `tools/test_cia402.c`）。
@@ -1041,8 +1071,16 @@ SysInit 段）。
 - 产测/OTA 前后可用 `system.config_schema`、`system.prefs_sequence`、
   `system.prefs_loaded` 核对；描述符里带 `persist: true` 的端点可做
   主机侧 backup/restore。
-- 本工程尚未交付客户，因此**不兼容**旧的 `'CONF'` 裸数组块：首次刷入 TLV
-  固件会回到默认值，需要重新设置/标定一次；之后的所有升级都会保留。
+- **本工程已进入客户商用交付阶段（2026-12-10 起）**，因此从此刻开始：
+  - **ID、对象语义、单位、默认 PDO 映射、协议行为都视为对外契约**，只能"只增不改"
+    （端点 ID 见 `tools/endpoint_ids.json`；OD 条目见"ID 永久"一节）。要改语义 =
+    新增对象 + 一次性迁移 + `PREFS_SCHEMA`/`config_schema` 加一。
+  - 破例的改动必须写进发布说明，并给出上位机/主站侧的迁移步骤。
+  - 发布前必须 `make check` **且** `tools/canopen_test.py odcheck` 通过
+    （EDS/OD 与固件实测一致，含 `0x100A` 版本号、`0x6502` 模式位）；详见
+    `docs/DEV.md` 的发布检查表。
+- 旧的 `'CONF'` 裸数组块（TLV 之前的格式）**不兼容也不迁移**：从那种固件升级上来的
+  板子会回到默认值，需要重新设置/标定一次；此后所有升级都保留配置。
 
 ## Conventions
 

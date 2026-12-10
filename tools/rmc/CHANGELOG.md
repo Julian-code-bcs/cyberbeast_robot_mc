@@ -15,15 +15,16 @@
     `config.*` / `telemetry.*` / `cia402.*` / `timing.*` 别名；SDO 支持
     expedited + segmented（读 0x100A 版本字符串、写任意 OD 对象）。派生量
     （位置/速度/转矩/母线/温度）换算成 SI 单位。
-  - `action.save/reset_config/erase_config/reboot/clear_fault/nmt_start/nmt_stop`
-    在 CANopen 下直接走 OD/NMT。
+  - `action.save/reset_config/erase_config/calibrate/reboot/clear_fault/nmt_start/nmt_stop`
+    在 CANopen 下直接走 OD/NMT（`calibrate` = 写 `0x2011:00="CALI"`，先失能）。
 - **统一运动命令**：`rmc motion csp|csv|torque|current`，三种协议同一套单位
   （`--position` 输出轴转、`--velocity` 输出轴 RPM、`--torque` 输出轴 N·m、
   `--current` 电机端 A）。不加 `--enable` 只做只读检查；`--csv` 导出采样。
   - CYBERBEAST 走 `CyberBeastMaster` 的 CSP/CSV/TORQUE/CURRENT 帧；
   - LEGACY 新增固件 opcode `0x7/0x8/0x9/0xA`，**所有多字节量统一小端**
     （布局同 CYBERBEAST 同名帧，但 CYBERBEAST 是大端）；
-  - CANopen 走 CiA 402 的 RPDO2/3/4 + SYNC，状态从 TPDO1/2 取。
+  - CANopen 走 CiA 402 的 RPDO1/2/3 + SYNC（RPDO1 带目标位置、RPDO2 目标速度、
+    RPDO3 目标转矩），状态从 TPDO1/2 取。
 - **固件**：
   - LEGACY `CONTROL` 新增 `4=reset_config`、`5=erase_config`、`6=reboot`；
     新增 `0x7 POS_CONTROL` / `0x8 VEL_CONTROL` / `0x9 TORQUE_CONTROL` /

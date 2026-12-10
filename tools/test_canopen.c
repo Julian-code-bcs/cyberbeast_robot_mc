@@ -39,6 +39,11 @@ uint32_t can_diag_tx_aborted;
 /* 0x2000:05..07 的 ref 条目：prefs / PRE_CALIBRATED 在固件里由 main.c 定义。 */
 PreferenceWriter prefs;
 uint8_t pre_calibrated_flag;
+/* 0x2012 的 ref 条目：标定进度镜像，固件里由 calibration.c 定义。 */
+uint8_t cal_status_state;
+uint8_t cal_status_done_ordering;
+uint8_t cal_status_done_encoder;
+uint8_t cal_status_done_rl;
 
 /* ---- stub CAN driver ---------------------------------------------------- */
 
@@ -317,20 +322,55 @@ int main(void)
     check(rsp != NULL && rsp->data[0] == 0x43u && rsp->data[1] == 0x64u && rsp->data[2] == 0x60u,
           "SDO upload 0x6064");
 
-    /* 7) default RPDO1 mapping: controlword (16) + modes of operation (8),
-     *    applied on SYNC.  Produce known values first so TPDO1 content can be
-     *    verified in the same exchange. */
-    OD_RAM.x6041_statusword = 0x0237u;
+    /* 6b) 0x2012 标定状态镜像：ref 到 cal_status_*，读回必须跟着变量走 */
+    cal_status_state = 2u;
+    cal_status_done_ordering = 1u;
+    cal_status_done_encoder = 1u;
+    cal_status_done_rl = 0u;
+    tx_count = 0;
+    const uint8_t up_cal[] = {0x40u, 0x12u, 0x20u, 0x01u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_cal, sizeof(up_cal));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x4Fu && rsp->data[4] == 2u,
+          "SDO upload 0x2012:01 反映标定状态");
+    tx_count = 0;
+    const uint8_t up_cal4[] = {0x40u, 0x12u, 0x20u, 0x04u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_cal4, sizeof(up_cal4));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[4] == 0u, "SDO upload 0x2012:04 反映 done_rl");
+    /* 越界子索引：0x2012 只有 4 个子索引 */
+    tx_count = 0;
+    const uint8_t up_cal9[] = {0x40u, 0x12u, 0x20u, 0x09u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_cal9, sizeof(up_cal9));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x80u, "0x2012:09 -> SDO abort");
+
+
+    /* 7) default RPDO1 mapping: controlword (16) + modes of operation (8) +
+     *    target position (32), applied on SYNC.  Produce known values first so
+     *    TPDO1 content can be verified in the same exchange. */    OD_RAM.x6041_statusword = 0x0237u;
     OD_RAM.x6061_modes_of_operation_display = 8u;
     OD_RAM.x6064_position_actual_value = 0x11223344;
+    OD_RAM.x607A_target_position = 0;
     tx_count = 0;
-    const uint8_t rpdo1[] = {0x0Fu, 0x00u, 0x08u, 0x00u};
+    const uint8_t rpdo1[] = {0x0Fu, 0x00u, 0x08u, 0x78u, 0x56u, 0x34u, 0x12u};
     feed_frame(co->CANmodule, (uint16_t)(0x200u + node), rpdo1, sizeof(rpdo1));
     const uint8_t sync[] = {0x00u};
     feed_frame(co->CANmodule, 0x080u, sync, 0u);
     run_rt(co, 1000u);
     check(OD_RAM.x6040_controlword == 0x000Fu, "RPDO1 -> 0x6040 on SYNC");
     check(OD_RAM.x6060_modes_of_operation == 8, "RPDO1 -> 0x6060 on SYNC");
+    check(OD_RAM.x607A_target_position == 0x12345678, "RPDO1 -> 0x607A on SYNC");
+    /* 短帧不能被当成 RPDO1 套用（长度不符时 CANopenNode 丢弃） */
+    const uint8_t rpdo1_short[] = {0x06u, 0x00u, 0x08u};
+    OD_RAM.x6040_controlword = 0;
+    feed_frame(co->CANmodule, (uint16_t)(0x200u + node), rpdo1_short, sizeof(rpdo1_short));
+    feed_frame(co->CANmodule, 0x080u, sync, 0u);
+    run_rt(co, 1000u);
+    check(OD_RAM.x6040_controlword == 0, "RPDO1 长度不符时丢弃");
 
     /* 8) TPDO1 (SYNC type) carries statusword + mode display + position, in
      *    mapping order and little endian */

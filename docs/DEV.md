@@ -2393,7 +2393,9 @@ unreleased`（`main.h` 的 `FW_VERSION_*` 是唯一真源，不再维护 float �
 ID 68 同样保留空号，**不要复用**；`tools/cb_bench.py` 已改为读 187/188/189。
 
 **一次性例外**：`action.enter_menu` 曾原地改名为 `action.idle_mode` 但**保留 ID 73**
-（工程尚未交付客户，不欠外部兼容）。今后再改名必须走"新名字 = 新 ID，旧 ID 留空号"。
+（发生在交付阶段之前，属于历史遗留）。**自 2026-12-10 起本工程进入客户商用交付**，
+此后任何改名/语义变更都必须走"新名字 = 新 ID，旧 ID 留空号"或加 `PREFS_SCHEMA` 迁移，
+不允许再原地改。
 
 `action.*` 会写 `system.save_status` 的路径共有四条（`action.save`、`action.zero`、
 `action.reset_config`、标定完成、setup 退出），它的含义是"最近一次写 flash 的结果"。
@@ -2792,17 +2794,29 @@ torque_frame/current_frame` 复用同一套限幅/状态更新，两套协议不
     `cia402.controlword`/`statusword`/`target_position`、`timing.total_max` …）；
     `telemetry.position/velocity/torque/v_bus/i_bus/*_temp` 是**派生量**，按
     `0x608F`/`0x6076`/`0x200B` 换算成 SI；
-  - `action.save/reset_config/erase_config/reboot/clear_fault/nmt_start/nmt_stop`
+  - `action.save/reset_config/erase_config/calibrate/reboot/clear_fault/nmt_start/nmt_stop`
     直接写 OD/NMT；`action.motor_mode/idle_mode` 走 CiA 402 使能/失能链。
-- `rmc motion csp|csv` 用默认 PDO 映射：RPDO2 `0x300+node` = `<HBi`
-  （控制字/模式/目标位置），RPDO3 `0x400+node` = `<HBi`（目标速度），
-  RPDO4 `0x500+node` = `<HBh`（目标转矩）；每个周期发 RPDO + SYNC，
+- `rmc motion csp|csv` 用默认 PDO 映射：RPDO1 `0x200+node` = `<HBi`
+  （控制字/模式/目标位置），RPDO2 `0x300+node` = `<HBi`（目标速度），
+  RPDO3 `0x400+node` = `<HBh`（目标转矩），RPDO4 `0x500+node` = `<HB`（仅控制字/模式）；
+  每个周期发 RPDO + SYNC，
   TPDO1 `0x180+node` / TPDO2 `0x280+node` 取状态。**主站改默认映射时要同步改
   `canopen.py` 的 COB-ID/布局。**
 - 新增的厂商对象：`0x2000:05 prefs_loaded`、`:06 prefs_sequence`、`:07
   pre_calibrated`、`:08 gear_ratio`、`:09 max_phase_current`。它们让 rmc 在
   CANopen 下也能核对恢复出厂状态、按 GR 换算输出轴单位、默认取 `I_MAX`。
+- 标定：`0x2011:00` 写 `"CALI"`（`0x494C4143`）进标定，`0x2012:01` 读状态
+  （0 未标定 / 1 标定中 / 2 已标定 / 3 失败），`:02/:03/:04` 是三段完成标志。
+  CANopen 下没有串口菜单，**这是唯一的标定入口**：
+  `python tools/canopen_test.py --interface slcan --channel COMx calibrate`，
+  或 `rmc action.calibrate()`（rmc 会先失能再写）。前置条件是门极关闭 +
+  CiA 402 未使能，否则固件静默忽略（和 `0x2010:00` 同一约定）。
 - 恢复出厂：`0x1011:01="load"` / `0x2010:00="ERAS"`（见上一节）。
+- `0x1018:01 vendor_id` 保持 **0**（CiA 未分配）。不要借用别家 ID：它是身份声明，
+  主站组态 / LSS 快速扫描 / 资产管理都据此识别设备；参考实现（CANopenNode 模板、
+  Zephyr `canopennode`、CANopenDemo、gocanopen）也都是 `VendorNumber=0`。
+  设备身份用 `0x1018:02 product_code`(473) + `:03 revision` + `:04 serial`(芯片 UID)
+  与 `0x1008`/`0x100A` 字符串表达，这些不需要注册。
 
 **台架实测（固件 1.1.4，MZW55 / GR 9 / 24 V / CANable COM7，2026-12-09/10）**：
 
@@ -2967,8 +2981,7 @@ schema 1 → 2 迁移已实机验证（同一块配置，不动 flash）：旧�
 
 现象是"CANopen 下电机一转，约 3~4 s 后节点失联，必须重启"。用 J-Link + 纯 CAN 观测
 逐项证伪了"MCU 锁死 / IWDG 复位"：`loop_count`、`isr_hits` 全程单调增长，
-20~30 s ??????????? `boot_count`/`canary`/RCC ?????????
-???????????????????
+20~30 s 的连续采样里没有一个复位标志、没有一次计数器回退，
 真正发生的是**发送侧被错误重发堵死**：
 
 | 寄存器 | 故障瞬间 | 含义 |
@@ -3051,7 +3064,7 @@ make -j8
 ```
 python tools/flash_jlink.py            # 250 kHz + 8 KB 分块写 + 逐块回读比对 + 重试
 python tools/flash_jlink.py --erase    # 需要时先整片擦除（会清掉配置页！）
-python tools/flash_jlink.py --bin build/motorcontrol.bin   # GNU 构建产物也可以
+python tools/flash_jlink.py --bin build/robot_mc.bin   # GNU 构建产物也可以
 ```
 
 - 250 kHz 是实测稳定的上限；1 MHz 读回就会偶发错字节（全镜像一次读完仍可能错 2 字节，
@@ -3129,6 +3142,10 @@ python tools/flash_jlink.py --bin build/motorcontrol.bin   # GNU 构建产物也
       `PREFS_SCHEMA` 是否变化已确认；`FW_VERSION_UNRELEASED` 只在预发布构建里为 1；
 - [ ] ID 注册表只追加、没有复用/重排；
 - [ ] `make check` 通过，生成物与文档一起提交；
+- [ ] **CANopen 一致性**：`make hosttest` 里的 `test_canopen`/`test_cia402` 通过，
+      且台架 `python tools/canopen_test.py odcheck` **PASS**（EDS/OD 与固件实测逐对象
+      一致：含 `0x100A` 版本号、`0x6502` 支持模式位、PDO 映射 `sub0` 计数）；
+      默认 PDO 映射或 `0x6502` 有变动时必须重跑；
 - [ ] GNU Make 和 Keil AC6 都能干净构建；`make size` 镜像 < `0x0807C000`
       （app 从 `0x08008000` 起，最多 `0x74000`）；
 - [ ] `make hosttest` + 台架清单通过（含 USB 复合设备的 CDC/vendor 两条传输）；

@@ -276,7 +276,7 @@ rmc --protocol legacy --can-id 3 motion csv --velocity 60 --current 3 \
   CiA 402 失能。
 - CYBERBEAST 走 `CyberBeastMaster` 的 CSP/CSV/TORQUE/CURRENT 帧；LEGACY 走
   固件新增的 `0x7/0x8/0x9/0xA`（**所有多字节量小端**，rmc 自动按小端打包）；
-  CANopen 走 RPDO2/3/4 + SYNC，状态从 TPDO1/2 取。
+  CANopen 走 RPDO1/2/3 + SYNC，状态从 TPDO1/2 取。
 - CANopen 的 `--current` 默认读 `config.i_max`（OD `0x2000:09`），按
   `0x6073` 千分比下发；`0x607F` 只用于 CSP 的速度限幅。
 - `--csv` 写 `t,position_rad,velocity_rad_s,current_a`；CANopen 的电流列由

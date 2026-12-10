@@ -82,7 +82,7 @@
    "type": "string",
    "len": 16,
    "access": "ro",
-   "default": "\"1.1.1\""
+   "default": "\"@FW_VERSION@\""
   },
   {
    "index": 4112,
@@ -340,74 +340,10 @@
    "name": "object3",
    "type": "uint32",
    "access": "rw",
-   "default": "0"
-  },
-  {
-   "index": 5632,
-   "sub": 4,
-   "name": "object4",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0"
-  },
-  {
-   "index": 5632,
-   "sub": 5,
-   "name": "object5",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0"
-  },
-  {
-   "index": 5632,
-   "sub": 6,
-   "name": "object6",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0"
-  },
-  {
-   "index": 5632,
-   "sub": 7,
-   "name": "object7",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0"
-  },
-  {
-   "index": 5632,
-   "sub": 8,
-   "name": "object8",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0"
-  },
-  {
-   "index": 5633,
-   "sub": 1,
-   "name": "object1",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0x60400010"
-  },
-  {
-   "index": 5633,
-   "sub": 2,
-   "name": "object2",
-   "type": "uint32",
-   "access": "rw",
-   "default": "0x60600008"
-  },
-  {
-   "index": 5633,
-   "sub": 3,
-   "name": "object3",
-   "type": "uint32",
-   "access": "rw",
    "default": "0x607A0020"
   },
   {
-   "index": 5633,
+   "index": 5632,
    "sub": 4,
    "name": "object4",
    "type": "uint32",
@@ -415,7 +351,7 @@
    "default": "0"
   },
   {
-   "index": 5633,
+   "index": 5632,
    "sub": 5,
    "name": "object5",
    "type": "uint32",
@@ -423,7 +359,7 @@
    "default": "0"
   },
   {
-   "index": 5633,
+   "index": 5632,
    "sub": 6,
    "name": "object6",
    "type": "uint32",
@@ -431,7 +367,7 @@
    "default": "0"
   },
   {
-   "index": 5633,
+   "index": 5632,
    "sub": 7,
    "name": "object7",
    "type": "uint32",
@@ -439,7 +375,7 @@
    "default": "0"
   },
   {
-   "index": 5633,
+   "index": 5632,
    "sub": 8,
    "name": "object8",
    "type": "uint32",
@@ -447,7 +383,7 @@
    "default": "0"
   },
   {
-   "index": 5634,
+   "index": 5633,
    "sub": 1,
    "name": "object1",
    "type": "uint32",
@@ -455,7 +391,7 @@
    "default": "0x60400010"
   },
   {
-   "index": 5634,
+   "index": 5633,
    "sub": 2,
    "name": "object2",
    "type": "uint32",
@@ -463,7 +399,7 @@
    "default": "0x60600008"
   },
   {
-   "index": 5634,
+   "index": 5633,
    "sub": 3,
    "name": "object3",
    "type": "uint32",
@@ -471,6 +407,70 @@
    "default": "0x60FF0020"
   },
   {
+   "index": 5633,
+   "sub": 4,
+   "name": "object4",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 5,
+   "name": "object5",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 6,
+   "name": "object6",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 7,
+   "name": "object7",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5633,
+   "sub": 8,
+   "name": "object8",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0"
+  },
+  {
+   "index": 5634,
+   "sub": 1,
+   "name": "object1",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60400010"
+  },
+  {
+   "index": 5634,
+   "sub": 2,
+   "name": "object2",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60600008"
+  },
+  {
+   "index": 5634,
+   "sub": 3,
+   "name": "object3",
+   "type": "uint32",
+   "access": "rw",
+   "default": "0x60710010"
+  },
+  {
    "index": 5634,
    "sub": 4,
    "name": "object4",
@@ -532,7 +532,7 @@
    "name": "object3",
    "type": "uint32",
    "access": "rw",
-   "default": "0x60710010"
+   "default": "0"
   },
   {
    "index": 5635,
@@ -1294,6 +1294,47 @@
    "default": "0"
   },
   {
+   "index": 8209,
+   "sub": 0,
+   "name": "calibrate",
+   "type": "uint32",
+   "access": "rw",
+   "io": true,
+   "default": "0"
+  },
+  {
+   "index": 8210,
+   "sub": 1,
+   "name": "calibration_state",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_state"
+  },
+  {
+   "index": 8210,
+   "sub": 2,
+   "name": "done_ordering",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_done_ordering"
+  },
+  {
+   "index": 8210,
+   "sub": 3,
+   "name": "done_encoder",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_done_encoder"
+  },
+  {
+   "index": 8210,
+   "sub": 4,
+   "name": "done_rl",
+   "type": "uint8",
+   "access": "ro",
+   "ref": "cal_status_done_rl"
+  },
+  {
    "index": 24639,
    "sub": 0,
    "name": "error_code",
@@ -1771,13 +1812,14 @@
    "name": "supported_drive_modes",
    "type": "uint32",
    "access": "ro",
-   "default": "0x0000070F"
+   "default": "0x00000385"
   }
  ],
  "includes": [
   "user_config.h",
   "timing.h",
   "can_diag.h",
+  "cal_status.h",
   "preference_writer.h"
  ]
 }

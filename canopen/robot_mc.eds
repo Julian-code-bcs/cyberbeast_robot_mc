@@ -86,61 +86,63 @@ Dummy0007=1
 6=0x200E
 7=0x200F
 8=0x2010
-9=0x603F
-10=0x6040
-11=0x6041
-12=0x605A
-13=0x605B
-14=0x605C
-15=0x605D
-16=0x605E
-17=0x6060
-18=0x6061
-19=0x6062
-20=0x6064
-21=0x6065
-22=0x6066
-23=0x6067
-24=0x6068
-25=0x606B
-26=0x606C
-27=0x606D
-28=0x606E
-29=0x6071
-30=0x6072
-31=0x6073
-32=0x6074
-33=0x6075
-34=0x6076
-35=0x6077
-36=0x6078
-37=0x6079
-38=0x607A
-39=0x607C
-40=0x607D
-41=0x607E
-42=0x607F
-43=0x6080
-44=0x6081
-45=0x6083
-46=0x6084
-47=0x6085
-48=0x6086
-49=0x6087
-50=0x608F
-51=0x6091
-52=0x6098
-53=0x6099
-54=0x609A
-55=0x60B0
-56=0x60B1
-57=0x60B2
-58=0x60C2
-59=0x60C5
-60=0x60C6
-61=0x60F4
-62=0x60FF
-63=0x6502
+9=0x2011
+10=0x2012
+11=0x603F
+12=0x6040
+13=0x6041
+14=0x605A
+15=0x605B
+16=0x605C
+17=0x605D
+18=0x605E
+19=0x6060
+20=0x6061
+21=0x6062
+22=0x6064
+23=0x6065
+24=0x6066
+25=0x6067
+26=0x6068
+27=0x606B
+28=0x606C
+29=0x606D
+30=0x606E
+31=0x6071
+32=0x6072
+33=0x6073
+34=0x6074
+35=0x6075
+36=0x6076
+37=0x6077
+38=0x6078
+39=0x6079
+40=0x607A
+41=0x607C
+42=0x607D
+43=0x607E
+44=0x607F
+45=0x6080
+46=0x6081
+47=0x6083
+48=0x6084
+49=0x6085
+50=0x6086
+51=0x6087
+52=0x608F
+53=0x6091
+54=0x6098
+55=0x6099
+56=0x609A
+57=0x60B0
+58=0x60B1
+59=0x60B2
+60=0x60C2
+61=0x60C5
+62=0x60C6
+63=0x60F4
+64=0x60FF
+65=0x6502
 
 [ProfileObjects]
 1=0x603F
@@ -401,7 +403,7 @@ ParameterName=manufacturer_sw_version
 ObjectType=0x7
 DataType=0x0009
 AccessType=ro
-DefaultValue=1.1.1
+DefaultValue=1.1.4
 PDOMapping=0
 
 [1010]
@@ -750,7 +752,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=3
 PDOMapping=0
 
 [1600sub1]
@@ -774,7 +776,7 @@ ParameterName=object3
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=0
+DefaultValue=1618608160
 PDOMapping=0
 
 [1600sub4]
@@ -827,7 +829,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=3
 PDOMapping=0
 
 [1601sub1]
@@ -851,7 +853,7 @@ ParameterName=object3
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=1618608160
+DefaultValue=1627324448
 PDOMapping=0
 
 [1601sub4]
@@ -904,7 +906,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=3
 PDOMapping=0
 
 [1602sub1]
@@ -928,7 +930,7 @@ ParameterName=object3
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=1627324448
+DefaultValue=1618018320
 PDOMapping=0
 
 [1602sub4]
@@ -981,7 +983,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=2
 PDOMapping=0
 
 [1603sub1]
@@ -1005,7 +1007,7 @@ ParameterName=object3
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=1618018320
+DefaultValue=0
 PDOMapping=0
 
 [1603sub4]
@@ -1270,7 +1272,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=3
 PDOMapping=0
 
 [1A00sub1]
@@ -1347,7 +1349,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=3
 PDOMapping=0
 
 [1A01sub1]
@@ -1424,7 +1426,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=3
 PDOMapping=0
 
 [1A02sub1]
@@ -1501,7 +1503,7 @@ ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
 AccessType=ro
-DefaultValue=8
+DefaultValue=0
 PDOMapping=0
 
 [1A03sub1]
@@ -1960,6 +1962,59 @@ ParameterName=erase_config
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
+DefaultValue=0
+PDOMapping=0
+
+[2011]
+ParameterName=calibrate
+ObjectType=0x7
+DataType=0x0007
+AccessType=rw
+DefaultValue=0
+PDOMapping=0
+
+[2012]
+ParameterName=calibration_state
+ObjectType=0x9
+SubNumber=0x05
+
+[2012sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
+DefaultValue=4
+PDOMapping=0
+
+[2012sub1]
+ParameterName=calibration_state
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[2012sub2]
+ParameterName=done_ordering
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[2012sub3]
+ParameterName=done_encoder
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[2012sub4]
+ParameterName=done_rl
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
 DefaultValue=0
 PDOMapping=0
 
@@ -2505,6 +2560,6 @@ ParameterName=supported_drive_modes
 ObjectType=0x7
 DataType=0x0007
 AccessType=ro
-DefaultValue=1807
+DefaultValue=901
 PDOMapping=0
 

@@ -21,6 +21,7 @@
 #include "stall.h"			// 堵转/卡死保护（主循环轮询 + 故障报告）
 #include "overload.h"		// 绕组过载热模型（I²t，主循环轮询）
 #include "prefs_defs.h"		// config_apply_defaults() / config_apply_limits()
+#include "cal_status.h"		// 标定进度镜像（CANopen 0x2012）
 
 extern uint32_t _reboot_cookie;
 
@@ -579,6 +580,16 @@ extern uint32_t _reboot_cookie;
 	  * 浮点指令，而温度的时间常数是 0.1 s 量级，1 ms 更新一次绰绰有余。
 	  * dt 由 loop_count 的差算出，与主循环节奏无关（见 update_thermistors） */
 	 update_thermistors(&controller);
+
+	 /* 标定进度镜像（CANopen 0x2012）：主循环更新，中断零开销。
+	  * done_* 是标定结构体里的瞬时标志（成功后会被清零），失败时留在原地，
+	  * 所以 failed 状态下的这三位正好指出"停在哪一段" */
+	 cal_status_state = comm_encoder_cal.failed ? CAL_STATE_FAILED
+	                  : (fsmstate->state == CALIBRATION_MODE ? CAL_STATE_RUNNING
+	                  : (PRE_CALIBRATED ? CAL_STATE_DONE : CAL_STATE_IDLE));
+	 cal_status_done_ordering = comm_encoder_cal.done_ordering;
+	 cal_status_done_encoder = comm_encoder_cal.done_cal;
+	 cal_status_done_rl = comm_encoder_cal.done_rl;
 
 	 /* MTPA：参数变化时重建查表（否则只是一次比较）。中断里只查表，
 	  * 见 foc.c 的 mtpa_service() */
