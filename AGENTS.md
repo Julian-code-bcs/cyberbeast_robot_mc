@@ -100,7 +100,10 @@ Two equivalent builds produce the same firmware:
   erase|go|upgrade` — usage in `tools/blcan_使用说明.md`; the integrated one-command
   path is `rmc flash build/robot_mc.bin` (`tools/rmc/rmc/ota.py`, `make hosttest-rmc`);
   `rmc recover <fw> --wait 60` is the no-J-Link brick recovery (continuous SYNC across a
-  power cycle, then flash).
+  power cycle, then flash); `rmc erase-config --yes --bootloader [--wait 60]` (alias
+  `--no-enter`) factory-resets by erasing only the two config pages through the
+  bootloader (works when the App is unreachable; `rmc factory-reset --yes` falls back to
+  it automatically). It does not use `action.erase_config`.
 - ⚠ **Flashing this board is unreliable at high SWD clocks** (bench, 2026-10-30): reads and
   programming silently corrupt at 5 MHz (Keil default) and even 1 MHz, J-Link's own
   `Verify` fails at random addresses, and the device then keeps running the **old image** —

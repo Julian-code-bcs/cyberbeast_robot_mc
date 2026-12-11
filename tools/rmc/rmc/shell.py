@@ -90,6 +90,8 @@ HELP_TEXT = """\
                         恢复出厂并重启；默认删除配置区，defaults=True 只写默认值（不可逆，需 yes=True）
   flash("build/x.bin")  CAN OTA 升级（进 bootloader → 擦/写/校验 → 跳回 App）
   flash("build/x.bin", enter=False, wait=60)   设备已停在 bootloader / 变砖恢复
+  erase_config(yes=True)  恢复出厂：擦两页配置（参数/零点/标定）→ 跳回 App
+  erase_config(yes=True, enter=False, wait=60)  App 连不上 / 设备已在 bootloader
   plot("m0.telemetry.position", window=10)  实时曲线（需 matplotlib）
 
 示例：
@@ -628,6 +630,86 @@ def build_namespace(session, live_ns):
             if monitor is not None:
                 monitor.start()
 
+    def erase_config(device=None, wait=None, verify=True, go_addr=None,
+                     enter=True, interface=None, channel=None,
+                     tty_baudrate=None, erase_timeout=120.0, yes=False):
+        """恢复出厂：擦两页配置（参数/零点/标定）→ 跳回 App。
+
+        App 连不上（起不来/停在 bootloader）时用
+        ``erase_config(yes=True, enter=False, wait=60)``。会先停掉后台发现、
+        断开所有设备并关掉共享 CAN 总线（bootloader 固定 500 kbit/s）。
+        """
+        if not yes:
+            raise EpError("这是不可逆操作：擦两页配置（0x0807C000/0x0807E000），"
+                          "参数/零点/标定全部回到默认值。确认后加 yes=True 再执行")
+        target = session.select(device) if (device is not None or session.device) else None
+        if target is not None:
+            link = target.link
+            if not getattr(link, "is_can", False):
+                raise EpError("erase_config 只走 CAN：OpenBootloader 只有 CAN 通道")
+            if interface is not None and interface != link.interface:
+                raise EpError("当前设备在 --interface %s 上：先 disconnect/connect 换通道，"
+                              "或去掉 interface=" % link.interface)
+            if channel is not None and channel != link.channel:
+                raise EpError("当前设备在 %s 上：先 disconnect/connect 换通道，"
+                              "或去掉 channel=" % link.channel)
+            interface = link.interface
+            channel = link.channel
+            tty_baudrate = tty_baudrate or getattr(link, "tty_baudrate", 115200)
+            app_bitrate = link.bitrate
+        else:
+            interface = (interface or session.connect_kwargs.get("interface")
+                         or DEFAULT_CAN_INTERFACE)
+            channel = channel or session.connect_kwargs.get("channel")
+            tty_baudrate = (tty_baudrate
+                            or session.connect_kwargs.get("tty_baudrate", 115200))
+            app_bitrate = session.connect_kwargs.get("bitrate", DEFAULT_CAN_BITRATE)
+        if enter and target is None:
+            raise EpError("没有已连接设备：设备已在 bootloader 时用 "
+                          "erase_config(enter=False, wait=60)")
+        if interface == "socketcan" and enter \
+                and app_bitrate != ota.BOOTLOADER_BITRATE:
+            raise EpError("socketcan 的速率只能由内核设置（bootloader 固定 500 kbit/s）："
+                          "先在 shell 外分两步\n"
+                          "  1) rmc --interface socketcan --channel %s call "
+                          "action.enter_bootloader_mode\n"
+                          "  2) sudo ip link set %s down && sudo ip link set %s up "
+                          "type can bitrate 500000\n"
+                          "再回到 shell：erase_config(yes=True, enter=False)"
+                          % (channel, channel, channel))
+        if go_addr is None:
+            jump = ota.APP_BASE
+        else:
+            jump = None if go_addr == 0 else go_addr
+        monitor = getattr(session, "monitor", None)
+        if monitor is not None:
+            monitor.stop()
+        try:
+            if enter:
+                ota.enter_bootloader(target, log=print)
+            for name in [name for name, _device in session.snapshot()]:
+                session.disconnect(name)
+                live_ns()[name] = _NoDevice(name)
+            session.can_manager.close()
+            if enter:
+                time.sleep(ota.RESET_SETTLE)
+            if wait is None:
+                wait = 0.0 if enter else ota.RECOVERY_WAIT
+            bus = ota.open_bootloader_bus(interface, channel, tty_baudrate,
+                                         log=print)
+            try:
+                if wait and not ota.wait_for_sync(bus, wait, log=print):
+                    raise EpError("在 %.0f s 内没有收到 SYNC ACK：确认设备停在 "
+                                  "bootloader、通道正确" % wait)
+                return ota.erase_config_pages(bus, verify=verify,
+                                              erase_timeout=erase_timeout,
+                                              go_addr=jump, log=print)
+            finally:
+                bus.close()
+        finally:
+            if monitor is not None:
+                monitor.start()
+
     def plot(*names, device=None, **kwargs):
         from . import liveplot
         if names:
@@ -658,6 +740,7 @@ def build_namespace(session, live_ns):
         "save": save,
         "factory_reset": factory_reset,
         "flash": flash,
+        "erase_config": erase_config,
         "plot": plot,
         "rmc": __import__("rmc"),
     }

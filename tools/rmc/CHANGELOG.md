@@ -1,5 +1,22 @@
 # 变更记录
 
+## 0.5.1
+
+- **恢复出厂不依赖 App**：`rmc erase-config --yes --bootloader`（等价 `--no-enter`）
+  通过 OpenBootloader 只擦两页配置（`0x0807C000`/`0x0807E000`）并整页回读确认，
+  然后跳回 App；App 连不上（起不来/停在 bootloader）时 `rmc factory-reset --yes`
+  也会自动改按 bootloader 继续，配合 `rmc recover --wait 60` 可在没有任何
+  endpoint 通道时恢复出厂。
+  - `--wait` 在 bootloader 路径是 SYNC 握手秒数（App 路径仍是重启等待，默认 3 s）；
+    `--go-addr 0` 留在 bootloader；`--no-verify` 跳过整页回读/自动核对。
+  - 只擦 `CONFIG_PAGES`，绝不 mass erase 或碰 bootloader / App 区；bootloader
+    若拒绝擦配置页（只允许 App 区），回读校验会明确报错并提示 J-Link 的擦除范围。
+  - 擦完按出厂默认（CYBERBEAST / Classic 1 Mbit/s / node 1）重连，核对
+    `prefs_loaded=false`、`prefs_sequence=0`、`pre_calibrated=false`、
+    `can_id/can_prot/can_baud`；`--no-check` 跳过。socketcan 与 flash 一样分两步，
+    `--bootloader` 下擦完跳过自动核对并打印手动命令。
+  - 交互 shell 同步提供 `erase_config(yes=True, ...)`。
+
 ## 0.5.0
 
 - **LEGACY / CANopen 完整传输**：`--protocol cyberbeast|legacy|canopen` 现在是全局

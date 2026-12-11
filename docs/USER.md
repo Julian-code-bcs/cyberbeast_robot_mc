@@ -421,6 +421,7 @@ rmc call action.reset_config  # 恢复出厂默认值并保存
 rmc call action.erase_config  # 删除配置区（擦两页）并重启
 rmc factory-reset --yes       # 同上，一条命令：擦两页 → 重启 → 按出厂默认重连核对
 rmc factory-reset --defaults --yes  # 改用 action.reset_config（只写默认值）
+rmc erase-config --yes --bootloader --wait 60  # App 连不上：走 OpenBootloader 擦两页
 ```
 
 `action.idle_mode` 会停机并清故障，是正常的"急停"用法。
@@ -518,6 +519,24 @@ LEGACY 会先发 `CONTROL=menu` 并读 `CAN_VAR_MODE` 确认已停机，再发
 `CONTROL=5`（擦除）或 `4`（写默认值）；CANopen 先读 `0x6041`，必要时写
 `0x6040=0` 失能，再写 `0x2010:00="ERAS"` 或 `0x1011:01="load"`。两者完成后设备
 都会回到出厂默认（CYBERBEAST / 1 Mbit/s / node 1），`rmc` 会自动按这套参数重连核对。
+
+**App 连不上时的恢复出厂（`--bootloader`）**：`rmc erase-config --yes
+--bootloader`（等价 `--no-enter`）不连 App，直接通过 OpenBootloader 只擦
+`0x0807C000`/`0x0807E000` 两页配置并整页回读确认，然后跳回 App。适用于镜像起不来、
+设备停在 bootloader、或 CAN 配置把主站挡住的情况：
+
+```bash
+# 设备已停在 bootloader（例如刚跑过 rmc recover --wait 60）
+rmc --interface slcan --channel COM3 erase-config --yes --bootloader --wait 60
+
+# 也可以让 factory-reset 自动回退：连不上 App 就按 bootloader 继续
+rmc --interface slcan --channel COM3 factory-reset --yes
+```
+
+`--defaults` 不能和 `--bootloader` 一起用（bootloader 只能整页擦除）。`--wait`
+在 bootloader 路径是 SYNC 握手秒数（App 路径仍是重启等待）；擦完同样按出厂默认
+重连核对，`--no-check` 跳过。如果 bootloader 拒绝擦配置页（只允许 App 区），
+工具会报"配置页没有被擦掉"并给出 J-Link 的擦除范围——**只擦这两页，不要整片擦**。
 
 **`action.reboot`**：先回菜单（关门极）再在 0.5 s 后复位，配置按 flash 里已保存的值
 重新加载。没保存过的改动会丢——先 `action.save` 再 `action.reboot`。
@@ -878,7 +897,8 @@ rmc get telemetry.ld_lq_diff    # Ld-Lq
 （状态一直停在 IDLE）。以下情况会重新变成 0：
 
 - 进入标定模式（哪怕中途失败）；
-- `action.reset_config` / `action.erase_config` / `rmc factory-reset`（恢复出厂）。
+- `action.reset_config` / `action.erase_config` / `rmc factory-reset`（恢复出厂）；
+- `rmc erase-config --bootloader`（App 连不上时通过 bootloader 擦两页配置）。
 
 所以"换了板子 / 整片擦除 / 恢复默认值后电机使能不了"是**正常行为**：重新
 `call action.calibrate` 即可。也可以手工 `set config.pre_calibrated 1` 跳过检查
@@ -1199,6 +1219,10 @@ rmc --channel COM3 flash build/robot_mc.bin --no-enter
   还在就不需要 J-Link。** 不给固件（`rmc … recover --wait 60`）则只把设备停在
   bootloader 里，随后可以再 `rmc flash <固件> --no-enter`。
   低层工具 `tools/blcan.py sync` 循环发 SYNC 也可以，但 `rmc recover` 是它的自动化版。
+- **连不上 App 时恢复出厂**：`rmc --channel COM3 erase-config --yes --bootloader
+  --wait 60`。它通过 bootloader 只擦两页配置（参数/零点/标定全丢）并回读确认，
+  不依赖任何 endpoint；设备已停在 bootloader 时不用再断电。
+  `rmc factory-reset --yes` 在连不上 App 时也会自动走这条路径。
 - 低层工具/诊断命令见 [`tools/blcan_使用说明.md`](../tools/blcan_使用说明.md)；
   协议契约（握手 ID、IWDG 喂狗、擦除范围）见 `docs/DEV.md`。
 

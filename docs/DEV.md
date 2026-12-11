@@ -2699,6 +2699,11 @@ bootloader 自己也可以用同一条 CAN 通路回读校验：`blcan.py read` 
 `--protocol` 现在是全局连接选项：LEGACY/CANopen 也有合成描述符，`tree/dump/
 get/set/monitor/backup/restore` 与 `motion` 都能用（见“CANopen 与 rmc 的传输”）。
 
+工具层对应 `rmc erase-config --yes --bootloader`（`rmc factory-reset --yes` 连不上 App
+时也会自动回退）：走 OpenBootloader 只擦两页配置（`0x0807C000`/`0x0807E000`）并整页
+回读确认，App 连不上也能用；擦完跳回 App 并按出厂默认重连核对
+`prefs_loaded=false` / `prefs_sequence=0`。它不依赖 `action.erase_config` 端点。
+
 ## 与 ODrive 端点的对照（缺什么、为什么）
 
 客户上位机按 ODrive 的 fibre 路径做的对照表，本工程的补齐情况：

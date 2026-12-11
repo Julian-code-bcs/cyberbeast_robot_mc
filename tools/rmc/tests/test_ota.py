@@ -26,6 +26,7 @@ class FakeBootloader:
         self.memory = bytearray(b"\xFF" * size)
         self.synced = False
         self.erased_pages = []
+        self.ignore_erase_pages = set()
         self.erase_attempts = 0
         self.writes = []
         self.go_addr = None
@@ -89,6 +90,8 @@ class FakeBootloader:
             for index in range(0, 2 * count, 2):
                 page = (data[index] << 8) | data[index + 1]
                 self.erased_pages.append(page)
+                if page in self.ignore_erase_pages:
+                    continue
                 start = page * ota.PAGE_SIZE
                 self.memory[start:start + ota.PAGE_SIZE] = b"\xFF" * ota.PAGE_SIZE
             self._erase_pending = None
@@ -761,3 +764,147 @@ def test_shell_flash_enters_bootloader_and_disconnects(tmp_path, monkeypatch):
         fake.stop()
         app_bus.shutdown()
         boot_bus.shutdown()
+
+
+# ---- 恢复出厂：擦两页配置 -------------------------------------------------
+
+def test_config_pages_are_the_two_sectors_after_app():
+    assert list(ota.CONFIG_PAGES) == [62, 63]
+    assert ota.CONFIG_BASE == 0x0807C000
+    assert ota.CONFIG_END == 0x08080000
+    assert ota.CONFIG_END - ota.CONFIG_BASE == 2 * ota.PAGE_SIZE
+
+
+def test_erase_config_pages_touches_only_config_sectors():
+    channel = "rmc_ota_erase_config"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    fake.memory[0x1000] = 0xAA                      # bootloader 区标记
+    app = ota.APP_BASE - ota.FLASH_BASE
+    fake.memory[app] = 0x55                         # App 区标记
+    client_bus = _bus(channel)
+    try:
+        result = ota.erase_config_pages(client_bus, go_addr=ota.APP_BASE,
+                                        log=lambda _message: None)
+    finally:
+        client_bus.close()
+        fake.stop()
+        device_bus.shutdown()
+    assert fake.erased_pages == [62, 63]
+    assert result["pages"] == [62, 63]
+    assert result["verified"] is True
+    assert result["go_addr"] == ota.APP_BASE
+    start = ota.CONFIG_BASE - ota.FLASH_BASE
+    assert set(fake.memory[start:]) == {0xFF}       # 两页配置全 FF
+    assert fake.memory[0x1000] == 0xAA              # bootloader 没动
+    assert fake.memory[app] == 0x55                 # App 没动
+    assert fake.go_addr == ota.APP_BASE
+
+
+def test_erase_config_pages_reports_bootloader_that_refuses_config_pages():
+    channel = "rmc_ota_erase_config_refused"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    fake.ignore_erase_pages = {62, 63}              # 只允许 App 区的 bootloader
+    start = ota.CONFIG_BASE - ota.FLASH_BASE
+    fake.memory[start:] = b"\x00" * (ota.CONFIG_END - ota.CONFIG_BASE)
+    client_bus = _bus(channel)
+    try:
+        with pytest.raises(EpError) as info:
+            ota.erase_config_pages(client_bus, log=lambda _message: None)
+    finally:
+        client_bus.close()
+        fake.stop()
+        device_bus.shutdown()
+    assert "没有被擦掉" in str(info.value)
+    assert "J-Link" in str(info.value)
+
+
+def test_cli_erase_config_requires_yes():
+    code, _out, err = _run_cli(
+        ["--interface", "virtual", "--channel", "rmc_ota_cli_erase_config_no",
+         "erase-config"])
+    assert code == 2
+    assert "--yes" in err
+
+
+def test_cli_erase_config_from_bootloader():
+    channel = "rmc_ota_cli_erase_config"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    try:
+        code, out, _err = _run_cli(
+            ["--interface", "virtual", "--channel", channel, "erase-config",
+             "--yes", "--no-enter", "--wait", "2", "--no-check"])
+    finally:
+        fake.stop()
+        device_bus.shutdown()
+    assert code == 0
+    assert fake.erased_pages == [62, 63]
+    assert fake.go_addr == ota.APP_BASE
+    assert "已擦除配置页" in out
+
+
+def test_cli_erase_config_falls_back_when_app_unreachable(monkeypatch):
+    channel = "rmc_ota_cli_erase_config_fallback"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    monkeypatch.setattr("rmc.cli.connect", lambda **kwargs: (_ for _ in ()).throw(
+        EpError("设备没有回应描述符请求")))
+    try:
+        code, out, _err = _run_cli(
+            ["--interface", "virtual", "--channel", channel, "erase-config",
+             "--yes", "--wait", "2", "--no-check"])
+    finally:
+        fake.stop()
+        device_bus.shutdown()
+    assert code == 0
+    assert "连不上 App" in out
+    assert fake.erased_pages == [62, 63]
+
+
+def test_cli_erase_config_socketcan_needs_two_step():
+    """socketcan 的速率归内核管：不能一条命令从 App 速率切到 bootloader 500k。"""
+    code, _out, err = _run_cli(
+        ["--interface", "socketcan", "--channel", "can0", "erase-config",
+         "--yes"])
+    assert code == 2
+    assert "ip link" in err
+    assert "erase-config --yes --no-enter" in err
+
+
+def test_cli_erase_config_socketcan_no_enter_skips_guard(monkeypatch):
+    """--no-enter 时内核已经是 500 kbit/s（bootloader），不应再拦。"""
+    monkeypatch.setattr(
+        "rmc.ota.open_bootloader_bus",
+        lambda *args, **kwargs: (_ for _ in ()).throw(EpError("bus-open-sentinel")))
+    code, _out, err = _run_cli(
+        ["--interface", "socketcan", "--channel", "can0", "erase-config",
+         "--yes", "--no-enter", "--wait", "0.2", "--no-check"])
+    assert code == 2
+    assert "ip link" not in err
+    assert "bus-open-sentinel" in err
+
+
+def test_shell_erase_config_from_bootloader():
+    from rmc import shell
+
+    channel = "rmc_shell_erase_config"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus).start()
+    session = shell.ShellSession(
+        connect_kwargs={"interface": "virtual", "channel": channel})
+    namespace = shell.build_namespace(session, lambda: {})
+    try:
+        with pytest.raises(EpError):
+            namespace["erase_config"]()                 # 没有 yes=True
+        with pytest.raises(EpError):
+            namespace["erase_config"](yes=True)         # 没有设备时不能 enter
+        result = namespace["erase_config"](yes=True, enter=False, wait=2,
+                                           go_addr=0)
+    finally:
+        fake.stop()
+        device_bus.shutdown()
+    assert result["verified"] is True
+    assert fake.erased_pages == [62, 63]
+    assert fake.go_addr is None

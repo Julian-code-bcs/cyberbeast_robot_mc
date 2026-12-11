@@ -14,6 +14,7 @@
   rmc liveplotter telemetry.position --window 10
   rmc flash build/robot_mc.bin      # CAN OTA（进 OpenBootloader → 擦/写/校验 → 跳回 App）
   rmc recover build/robot_mc.bin    # 变砖恢复：持续发 SYNC 抓握手窗口再刷机
+  rmc erase-config --yes            # 恢复出厂：擦两页配置（App 连不上也可，走 bootloader）
 
 连接选项：
   CAN（默认，出货板）：--interface slcan|pcan|socketcan|gs_usb|… --channel COM3
@@ -168,10 +169,24 @@ def build_parser():
         if allow_defaults:
             p.add_argument("--defaults", action="store_true",
                            help="只写默认值（action.reset_config），不擦配置页")
+        p.add_argument("--bootloader", dest="bootloader", action="store_true",
+                       help="App 连不上 / 已在 bootloader：直接通过 OpenBootloader "
+                            "擦两页配置（只支持擦除）")
+        p.add_argument("--no-enter", dest="bootloader", action="store_true",
+                       help="--bootloader 的别名：设备已在 bootloader，不连 App")
+        p.add_argument("--wait", type=float, default=None,
+                       help="等待秒数。App 路径：等设备重启（默认 3）；"
+                            "bootloader 路径：等 SYNC 握手（默认进过 App 时不等，"
+                            "否则 %d）" % int(ota.RECOVERY_WAIT))
+        p.add_argument("--go-addr", type=lambda s: int(s, 0), default=ota.APP_BASE,
+                       help="bootloader 擦完跳转地址（默认 0x%08X；"
+                            "0 = 停在 bootloader）" % ota.APP_BASE)
+        p.add_argument("--erase-timeout", type=float, default=120.0,
+                       help="bootloader 擦除的 ACK 超时秒数（默认 120）")
         p.add_argument("--no-verify", action="store_true",
-                       help="不等待重启、不自动重连核对")
-        p.add_argument("--wait", type=float, default=3.0,
-                       help="等待设备重启的秒数（默认 3）")
+                       help="不等待重启/不自动重连核对；bootloader 路径同时跳过整页回读")
+        p.add_argument("--no-check", action="store_true",
+                       help="擦完不重新连 App 核对出厂默认值")
         p.set_defaults(reset_defaults=defaults)
 
     add_reset_args(add("factory-reset",
@@ -445,7 +460,7 @@ def cmd_restore(dev, args):
 
 
 def cmd_factory_reset(dev, args):
-    from .reset import factory_reset, raw_factory_reset
+    from .reset import factory_reset, raw_factory_reset, verify_defaults
 
     mode = "defaults" if (getattr(args, "defaults", False)
                           or getattr(args, "reset_defaults", False)) else "erase"
@@ -458,12 +473,136 @@ def cmd_factory_reset(dev, args):
                   "全部回到默认值。", file=sys.stderr)
         print("确认后加 --yes 再执行。", file=sys.stderr)
         return 2
+    if getattr(args, "bootloader", False):
+        if mode != "erase":
+            print("错误: --defaults 不能和 --bootloader 一起用"
+                  "（bootloader 只能整页擦除配置区）。", file=sys.stderr)
+            return 2
+        return _erase_config_via_bootloader(args)
     protocol = _get(args, "protocol", "cyberbeast")
     if protocol != "cyberbeast":
         raw_factory_reset(protocol, connection_kwargs(args), mode=mode,
-                          wait=args.wait, verify=not args.no_verify, log=print)
+                          wait=_reboot_wait(args), verify=not args.no_verify,
+                          log=print)
         return 0
-    factory_reset(dev, mode=mode, wait=args.wait, verify=not args.no_verify, log=print)
+    if dev is None:
+        # main 连不上 App 时把 dev 传成 None：按"设备停在 bootloader"继续。
+        if mode != "erase":
+            raise EpError("连不上 App，无法写默认值；"
+                          "可改用 --bootloader 擦两页配置（等价恢复出厂）")
+        return _erase_config_via_bootloader(args)
+    factory_reset(dev, mode=mode, wait=_reboot_wait(args),
+                  verify=not args.no_verify, log=print)
+    return 0
+
+
+def _reboot_wait(args):
+    """App 路径的等待秒数（默认 3 s，保持旧行为）。"""
+    wait = getattr(args, "wait", None)
+    return 3.0 if wait is None else wait
+
+
+def _factory_default_kwargs(kwargs):
+    """恢复出厂后应该用的连接参数（CYBERBEAST / Classic 1 Mbit/s / node 1）。"""
+    return {
+        "interface": kwargs["interface"],
+        "channel": kwargs["channel"],
+        "bitrate": DEFAULT_CAN_BITRATE,
+        "fd": False,
+        "data_bitrate": kwargs.get("data_bitrate", DEFAULT_CAN_DATA_BITRATE),
+        "node_id": DEFAULT_CAN_NODE_ID,
+        "master_id": kwargs.get("master_id", DEFAULT_CAN_MASTER_ID),
+        "timeout": float(kwargs.get("timeout", 1.0)),
+        "tty_baudrate": kwargs.get("tty_baudrate", 115200),
+    }
+
+
+def _erase_config_via_bootloader(args):
+    """恢复出厂（bootloader 路径）：只擦两页配置，App 连不上也能用。"""
+    from .reset import verify_defaults
+
+    if _get(args, "port", None) or _get(args, "usb", False):
+        raise EpError("erase-config --bootloader 只走 CAN："
+                      "OpenBootloader 没有 USB/串口通道"
+                      "（用 CANable/PCAN，--interface/--channel 指向它）")
+    log = _flash_log
+    kwargs = _flash_kwargs(args)
+    _socketcan_guard(args, kwargs, subcommand="erase-config")
+    go_addr = None if args.go_addr == 0 else args.go_addr
+
+    entered = False
+    if not getattr(args, "bootloader", False):
+        device = None
+        try:
+            device = connect(fetch=True, **kwargs)
+        except EpError as error:
+            # App 连不上也能恢复出厂：按"设备停在 bootloader"继续。
+            print("连不上 App（%s）——按“设备停在 bootloader”继续"
+                  % str(error).splitlines()[0], flush=True)
+        if device is not None:
+            try:
+                info = device.info()
+                print("设备   : %s  serial=%s  can_id=%s"
+                      % (device.describe(), info.get("serial_number"),
+                         info.get("can_id")))
+                print("当前   : prefs_loaded=%s  prefs_sequence=%s"
+                      % (info.get("prefs_loaded"), info.get("prefs_sequence")))
+                ota.enter_bootloader(device, log=log)
+                entered = True
+            finally:
+                # 同 rmc flash：先关掉 App 速率的总线，再等它停到 bootloader。
+                device.close()
+            time.sleep(ota.RESET_SETTLE)
+
+    wait = args.wait
+    if wait is None:
+        wait = 0.0 if entered else ota.RECOVERY_WAIT
+        if not entered:
+            print("若设备是从坏镜像启动的，请现在给板子上电/复位（最多等 %.0f s）"
+                  % wait, flush=True)
+
+    bus = ota.open_bootloader_bus(kwargs["interface"], kwargs["channel"],
+                                  kwargs["tty_baudrate"], log=log)
+    try:
+        try:
+            if wait > 0:
+                _wait_for_bootloader(bus, wait, log)
+            result = ota.erase_config_pages(
+                bus, timeout=kwargs["timeout"],
+                erase_timeout=args.erase_timeout,
+                verify=not args.no_verify, go_addr=go_addr, log=log)
+        except EpError as error:
+            print("错误: %s" % error, file=sys.stderr)
+            _recovery_hint(kwargs, None)
+            return 2
+    finally:
+        bus.close()
+
+    print("已擦除配置页 %s（回读校验 %s）"
+          % (result["pages"], "通过" if result["verified"] else "跳过"))
+    if result["go_addr"] is None:
+        print("未跳转（--go-addr 0）：设备停在 bootloader，断电重启即回到 App。")
+        return 0
+    if args.no_check or args.no_verify:
+        return 0
+    if kwargs["interface"] == "socketcan":
+        # socketcan 的速率归内核管：擦完 App 回到 1 Mbit/s，工具没法替用户改接口。
+        print("提示: socketcan 的速率由内核设置，无法自动切回出厂默认 1 Mbit/s，"
+              "跳过自动核对。\n"
+              "  手动核对：\n"
+              "    sudo ip link set %s down && sudo ip link set %s up type can bitrate 1000000\n"
+              "    rmc --interface socketcan --channel %s get system.prefs_loaded   # false"
+              % (kwargs["channel"], kwargs["channel"], kwargs["channel"]))
+        return 0
+    try:
+        verify_defaults(_factory_default_kwargs(kwargs), "erase", wait=3.0,
+                        log=print)
+    except EpError as error:
+        print("⚠ 配置已擦除，但核对失败：%s" % error)
+        print("  App 可能起不来（用 `rmc recover <固件> --wait 60` 重刷）。")
+        return 1
+    print("恢复出厂完成。标定已清空：`rmc call action.calibrate`，"
+          "完成后 `rmc call action.save`。")
     return 0
 
 
@@ -852,21 +991,27 @@ def _flash_kwargs(args):
     return kwargs
 
 
-def _socketcan_guard(args, kwargs):
+def _socketcan_guard(args, kwargs, subcommand="flash", firmware=None):
     """socketcan 的速率归内核管（python-can 不会改），bootloader 固定 500 kbit/s。
     App 与 bootloader 速率不同时没法在同一条命令里切换，只能分两步。"""
-    if kwargs["interface"] != "socketcan" or args.no_enter \
+    if kwargs["interface"] != "socketcan" \
+            or getattr(args, "no_enter", False) \
+            or getattr(args, "bootloader", False) \
             or kwargs["bitrate"] == ota.BOOTLOADER_BITRATE:
         return
     channel = kwargs["channel"]
+    if subcommand == "flash":
+        tail = "flash %s --no-enter" % firmware
+    else:
+        tail = "erase-config --yes --no-enter"
     raise EpError(
         "socketcan 的速率只能由内核设置，而 bootloader 固定 500 kbit/s。\n"
-        "App 与 bootloader 速率不同，请分两步：\n"
+        "App 与 bootloader 速率不同，没法在同一条命令里切换，请分两步：\n"
         "  1) rmc --interface socketcan --channel %s call action.enter_bootloader_mode\n"
         "  2) sudo ip link set %s down && "
         "sudo ip link set %s up type can bitrate 500000\n"
-        "  3) rmc --interface socketcan --channel %s flash %s --no-enter"
-        % (channel, channel, channel, channel, args.firmware))
+        "  3) rmc --interface socketcan --channel %s %s"
+        % (channel, channel, channel, channel, tail))
 
 
 def _recovery_hint(kwargs, firmware):
@@ -915,7 +1060,7 @@ def cmd_flash(args):
     options = _upgrade_options(args)
     log = _flash_log
     kwargs = _flash_kwargs(args)
-    _socketcan_guard(args, kwargs)
+    _socketcan_guard(args, kwargs, firmware=args.firmware)
 
     before = {}
     entered = False
@@ -1056,16 +1201,43 @@ def main(argv=None):
             return 0
 
     # 恢复出厂是破坏性操作：没带 --yes 时先打印警告，连设备都不打开。
-    # legacy/canopen 也不需要 endpoint 描述符，走 raw 路径（不打开 CYBERBEAST 链路）。
+    # legacy/canopen 与 bootloader 路径也不需要 endpoint 描述符。
     if cmd in ("factory-reset", "erase-config", "reset-config"):
-        if (not getattr(args, "yes", False)
-                or _get(args, "protocol", "cyberbeast") != "cyberbeast"):
-            return cmd_factory_reset(None, args)
+        try:
+            if (not getattr(args, "yes", False)
+                    or _get(args, "protocol", "cyberbeast") != "cyberbeast"
+                    or getattr(args, "bootloader", False)):
+                return cmd_factory_reset(None, args)
+            if (cmd != "reset-config"
+                    and not (getattr(args, "defaults", False)
+                             or getattr(args, "reset_defaults", False))
+                    and _get(args, "interface", DEFAULT_CAN_INTERFACE) == "socketcan"):
+                # socketcan 的速率归内核管：App 与 bootloader 不能一条命令切换，
+                # 在打开设备之前就拒绝（和 rmc flash 一致）。
+                _socketcan_guard(args, _flash_kwargs(args),
+                                 subcommand="erase-config")
+        except EpError as error:
+            print("错误: %s" % error, file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            return 0
 
     dev = None
     try:
         # probe 必须先能监听/诊断，不能被“描述符读取失败”挡在门外
-        dev = _open_device(args, fetch=(cmd != "probe"))
+        try:
+            dev = _open_device(args, fetch=(cmd != "probe"))
+        except EpError as error:
+            # 恢复出厂还留着 bootloader 后路：连不上 App 就按"停在 bootloader"继续。
+            if (cmd in ("factory-reset", "erase-config")
+                    and getattr(args, "yes", False)
+                    and _get(args, "protocol", "cyberbeast") == "cyberbeast"
+                    and not (getattr(args, "defaults", False)
+                             or getattr(args, "reset_defaults", False))):
+                print("连不上 App（%s）——按“设备停在 bootloader”继续"
+                      % str(error).splitlines()[0], flush=True)
+                return cmd_factory_reset(None, args)
+            raise
         handlers = {
             "tree": cmd_tree,
             "dump": cmd_dump,

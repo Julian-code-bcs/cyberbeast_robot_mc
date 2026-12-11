@@ -146,7 +146,7 @@ m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 | `rmc probe [--seconds S]` | 监听 + 读描述符的链路诊断 |
 | `rmc backup FILE` | 把描述符里 `persist: true` 的参数导出 JSON |
 | `rmc restore FILE [--yes] [--save]` | 回写（默认 dry-run 显示 diff；`--yes` 写；`--save` 再写 flash） |
-| `rmc factory-reset --yes [--defaults] [--protocol P] [--no-verify]` | 恢复出厂：默认**删除配置区**（擦两页并重启）；`--defaults` 改为写一份默认值；`P` = `cyberbeast`（默认）/`legacy`/`canopen` |
+| `rmc factory-reset --yes [--defaults] [--bootloader] [--protocol P] [--no-verify]` | 恢复出厂：默认**删除配置区**（擦两页并重启）；`--defaults` 改为写一份默认值；`--bootloader` 在 App 连不上时通过 OpenBootloader 擦两页；`P` = `cyberbeast`（默认）/`legacy`/`canopen` |
 | `rmc erase-config --yes` / `rmc reset-config --yes` | 上面两种模式的显式别名 |
 | `rmc liveplotter NAME... [--window S] [--rate HZ]` | 实时曲线（需 `robotmc[plot]`） |
 | `rmc bench [--enable] [--profile hold\|sine\|step]` | 单关节实时台架：帧级控制 + 伺服环 + 时延统计（CYBERBEAST，见下） |
@@ -203,12 +203,25 @@ rmc factory-reset --yes --protocol canopen --can-id 5 --bitrate 1000000
   `tree/get/set/monitor/motion` 也用它（见下一节）。
 - 没有 `--yes` 只打印警告，连设备都不会打开。
 - `action.erase_config` 是新增固件动作；老固件请用 `--defaults`，或升级后再擦。
+- **App 连不上 / 设备停在 bootloader**：加 `--bootloader`（等价 `--no-enter`），
+  工具不连 App，直接通过 OpenBootloader 只擦 `0x0807C000`/`0x0807E000` 两页配置
+  并整页回读，然后跳回 App。`--wait S` 此时是等 SYNC 握手的秒数（默认进过 App
+  不等，否则 15 s）；`--go-addr 0` 停在 bootloader。`rmc factory-reset --yes`
+  在连不上 App 时也会自动走这条路径，所以配合 `rmc recover --wait 60` 就能在
+  "没有任何 endpoint 通道"时恢复出厂。
+- **只擦 `CONFIG_PAGES`**（页 62/63），绝不 mass erase、不碰 bootloader / App 区
+  （`ota.erase_config_pages()` 是库入口）；bootloader 若拒绝配置页，回读校验会报
+  "配置页没有被擦掉"并给出 J-Link 的擦除范围（**只擦这两页，不要整片擦**）。
+- **socketcan 例外**：速率归内核管，App（1 Mbit/s）与 bootloader（500 kbit/s）
+  不能一条命令切换，工具会直接拒绝并给出分两步的命令；`--bootloader` 下擦完也
+  不会自动核对（无法把接口切回 1 Mbit/s），会打印手动核对命令。
 
 shell 里同名入口：
 
 ```python
 factory_reset(yes=True)               # 删除配置区
 factory_reset(defaults=True, yes=True)  # 写默认值
+erase_config(yes=True, enter=False, wait=60)  # App 连不上：bootloader 擦两页
 ```
 
 ## 三种 CAN 协议（LEGACY / CYBERBEAST / CANopen）
@@ -453,6 +466,7 @@ Python 库：
 from rmc import ota
 
 ota.upgrade("build/robot_mc.bin", interface="slcan", channel="COM7")  # 需已在 bootloader
+ota.erase_config_pages(bus)                                          # 只擦两页配置
 # 或者先让设备进 bootloader：
 from rmc import connect
 dev = connect(interface="slcan", channel="COM7")
