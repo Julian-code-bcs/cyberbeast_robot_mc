@@ -491,6 +491,13 @@ dev.close()
 - **电机精灵等 GUI 在集成 SLCAN（COM12）打不开、`O` 被 BEL**：它们通常固定发
   `Y2/Y5`；1.1.0 起 Classic 下忽略 `Y`，且 `C` 会清空上一次的 `S/Y` 请求。
   更新固件后重新打开即可。
+- **写参数报 "endpoint N 写没有应答"**：2026-12-12 台架复盘——**旧固件**
+  （2026-12-12 之前的镜像）的 PARAM_WRITE 应答帧本身是坏的（ID 的 `src` 变成 88、
+  载荷多一个字节），主站收不到匹配的 ACK，但**写入其实生效**。刷成当前分支固件后
+  ACK 恢复正确（`0x1087F804 1->254 [00 00 b6 00 00 00 00 00]`）。工具现在只等
+  0.4 s ACK（确认过不回 ACK 后降到 0.06 s），然后**以读回值为准**、只提示一次，
+  所以新旧固件都能用；`--no-verify` 之类只发不读的场景仍然会报这个错。
+  诊断：`node tools/rmc/web/tests/write_probe.mjs COMx config.input_mode 3`。
 - **一帧都没有**：先 `rmc probe`（只监听）。检查 CANH/CANL、120 Ω 终端、
   速率是否等于 `config.can_baud`、`config.can_prot` 是否和 `--protocol` 一致
   （0=LEGACY / 1=CYBERBEAST / 2=CANopen）。LEGACY 没有广播帧，`scan` 会主动探
