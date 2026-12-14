@@ -301,6 +301,29 @@ pre.log, #log {
 
 .ota-progress { height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; margin: 8px 0; }
 .ota-progress > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+/* 不定长进度（标定/保存/重启这类没有百分比的阶段）：来回滑动 */
+.ota-progress > i.indeterminate { animation: indet-slide 1.2s ease-in-out infinite; }
+@keyframes indet-slide {
+	0% { margin-left: -35%; }
+	100% { margin-left: 100%; }
+}
+
+/* 参数页顶部的常用动作条（校准 / 保存到 flash / 重启） */
+.quickbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-bottom: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg2);
+}
+.quickbar .ota-progress { flex: 1 1 140px; min-width: 80px; margin: 0; }
+.quickbar .state { font-size: 12px; color: var(--dim); }
+.quickbar .state.ok { color: var(--ok); }
+.quickbar .state.err { color: var(--err); }
 
 table.diff { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.diff th, table.diff td { text-align: left; padding: 3px 6px; border-top: 1px solid var(--line); }

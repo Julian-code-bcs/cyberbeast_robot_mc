@@ -962,7 +962,12 @@ Zadig 装 WinUSB（CDC 不受影响）。
   别再改回"ACK 超时就报错"——老固件/别的板子上会直接不可写。
   界面布局：只有「控制台」(运动+监视并排) 与「参数 / 配置」(参数表+折叠的备份) 两个主
   标签，固件 OTA 收进顶栏小按钮；运动页有**实时参数**（`pos_gain`/`vel_gain`/`vel_integrator_gain`
-  /`i_max`/`v_max`/斜坡 等，直接写端点、无需失能）。
+  /`i_max`/`v_max`/斜坡 等，直接写端点、无需失能）。参数页顶部有**常用操作条**
+  （`action.calibrate` / `action.save` / `action.reboot` + 进度显示）：这三个动作的应答不带
+  成败，所以都由 `js/core/quick.js` 读状态判定——校准看 `telemetry.mode` 回到 MENU 且
+  `config.pre_calibrated == true`，保存看 `system.prefs_sequence` 递增（**不要**用
+  `save_status`，它是"最近一次"的结果），重启后走 `ctx.reconnect()` 重连。逻辑有
+  `tests/quick.test.mjs` 覆盖，别改成"调完动作就报成功"。
   ⚠ **目标必须是"活的"**：`MotionSession.startLoop()` 收的是**函数**，每拍重读目标
   （传快照会冻结目标，"转着改速度不生效"就是它）；函数读的是 ui 里 `committed` 的
   **已提交值**——输入框要回车/失焦（`change`）才提交，避免输入 100 时按 1→10→100 走一遍；

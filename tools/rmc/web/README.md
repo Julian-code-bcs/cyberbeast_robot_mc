@@ -57,10 +57,25 @@ python tools/rmc/web/serve.py --port 8000
 | --- | --- |
 | **控制台 · 左：运动** | 模式（CSP / CSV / 转矩 / 电流）→ **输入整形**（紧跟在模式下方，必须与控制模式配套）→ 目标、限幅、下发频率、使能/失能/运行/停止/急停；**实时参数卡**（`pos_gain` / `vel_gain` / `vel_integrator_gain` / `pos_ff_gain` / `i_max` / `v_max` / `vel_ramp_rate` / `accel_limit` / `decel_limit` / `can_timeout`）改完**立即生效**（这些端点直接指向设备的配置变量，不需要失能；要固化再点「保存到 flash」）；反馈卡显示位置/速度/电流/模式/错误/温度 |
 | **控制台 · 右：监视** | 勾选任意可读参数 → 周期采样（默认 50 Hz）→ 实时表格 + 每条序列独立量程的 canvas 泳道图（10 s/30 s/60 s/5 min），可导出 CSV |
-| **参数 / 配置** | 按 `config/telemetry/timing/system/action` 分组；搜索（名字+中文说明）、只看可写；展开即读；编辑后写回并显示真实值（限幅会体现）；动作端点只渲染成按钮（读动作=执行，所以永不进刷新路径），危险动作二次确认并显示 `require` 前置条件；`persist` 有标记；下方折叠区是**备份 / 恢复 / 恢复出厂** |
+| **参数 / 配置** | 顶部有**常用操作条**（校准 / 保存到 flash / 重启，带进度显示，见下）；参数表按 `config/telemetry/timing/system/action` 分组；搜索（名字+中文说明）、只看可写；展开即读；编辑后写回并显示真实值（限幅会体现）；动作端点只渲染成按钮（读动作=执行，所以永不进刷新路径），危险动作二次确认并显示 `require` 前置条件；`persist` 有标记；下方折叠区是**备份 / 恢复 / 恢复出厂** |
 | **固件**（顶栏小按钮） | CAN OTA（`.bin`/`.hex`、擦除页列表、写入、回读校验、GO）+ 变砖恢复（连续 SYNC 等 200 ms 握手窗口） |
 
 急停按钮常驻顶栏：向 `0xFF` 广播 `0xC0`，锁 `FAULT_ESTOP` 并关栅极（之后要清故障才能再使能）。
+
+### 参数页顶部的常用操作（校准 / 保存到 flash / 重启）
+
+三个按钮对应 `action.calibrate` / `action.save` / `action.reboot`。`action` 的应答**不带成败位**，
+所以三项都用"读状态"判定成败，并在按钮右边显示进度条与文字：
+
+| 按钮 | 进度/判据 |
+| --- | --- |
+| **校准** | 先检查 `telemetry.mode == 0`（MENU_MODE，否则拒绝并提示先失能）；调动作后轮询 `telemetry.mode`，出现 1（CALIBRATION_MODE）显示"标定中… N s"；回到 0 且 `config.pre_calibrated == true` 才算成功（固件收尾会自动写 flash）；进 `FAULT_MODE` / 结束仍未置位都报失败；180 s 超时 |
+| **保存到 flash** | 门极使能（`telemetry.gate_drive`）时直接拒绝（固件会跳过写 flash）；调动作后轮询 `system.prefs_sequence` 是否递增为准（`save_status` 只是"最近一次"的结果，可能停在之前的操作上）；超时 15 s |
+| **重启** | 调 `action.reboot`（应答可能来不及回，超时也当已发出）；等 2.5 s 后走顶部的重连流程（重开适配器 → 扫描 → 重新下载描述符）；演示模式只提示"演示设备已复位" |
+
+动作执行期间三个按钮互斥禁用；结束后会把相关的参数行（`pre_calibrated` / `prefs_sequence` /
+`r_phase` / `l_d` / `l_q` / `kt` / `save_status`）重新读一次。逻辑在 `js/core/quick.js`
+（`tests/quick.test.mjs` 覆盖），UI 在 `js/ui/tree.js`。
 
 ### 运动中的目标与参数都是"活的"
 
@@ -228,14 +243,14 @@ cd tools/rmc/web && node --test     # 或 make hosttest-web
 ```
 index.html / app.css / serve.py / package.json
 js/core/    crc, cb(协议常量/编解码), slcan_codec, slcan(WebSerial), bus(事务队列+收件箱),
-            endpoint(描述符/读写/动作), device, scan, motion, ota, mock(假设备)
+            endpoint(描述符/读写/动作), device, scan, motion, quick(校准/保存/重启的判定),
+            ota, mock(假设备)
 js/ui/      motion(控制台左), monitor(控制台右), tree(参数+备份), backup, firmware, chart, dom
 js/state.js js/main.js
 data/params_meta.json         # make web-meta 生成
 deploy/     nginx.conf / nginx-docker.conf / Dockerfile / docker-compose.yml
 tests/      *.test.mjs（node:test）+ bridge.py / real_device_smoke.mjs / csv_live_probe.mjs /
-            write_probe.mjs / probe_config.mjs / csp_probe.mjs
-```
+            write_probe.mjs / probe_config.mjs / csp_probe.mjs```
 
 ## 排障
 
