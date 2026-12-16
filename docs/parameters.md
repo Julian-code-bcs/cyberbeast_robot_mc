@@ -32,13 +32,13 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.pos_ff_gain` | 139 | float | rw |  | 0.0 .. 2.0 | 1.0 | 是 | CSP 帧间速度前馈系数（指令差分的比例）；1.0 = 全前馈，0 = 关闭 |
 | `config.accel_limit` | 140 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**加速**斜率限制（输出轴），input_mode=2 时生效；TRAP_TRAJ（5）优先用自己的 config.trap_accel_limit。0 = 关闭。非零默认值能在指令阶跃时压住电流冲击，对稳态无影响。⚠ 它同时也是 CSP 不过冲的前提：50 时 1 rad 阶跃过冲 4.8%、2 rad 22.9%，200 时降到 0.1% / 1.5%（2026-11-16 台架） |
 | `config.decel_limit` | 181 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 200.0 | 是 | 速度设定值的**减速**斜率限制（输出轴）；0 = 与 accel_limit 相同（不单独限制）。input_mode=2 时生效 |
-| `config.vel_ramp_rate` | 210 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit |
+| `config.vel_ramp_rate` | 210 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 50.0 | 是 | input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit |
 | `config.trap_vel_limit` | 211 | float | rw | rad/s | 0.0 .. 200.0 | 0.0 | 是 | input_mode=5（梯形规划）的巡航速度上限（输出轴），与运行期限速取较小值；0 = 用 config.v_max / 帧内 vel_limit |
 | `config.trap_accel_limit` | 212 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5 的加速度；0 = 用 config.accel_limit |
 | `config.trap_decel_limit` | 213 | float | rw | rad/s^2 | 0.0 .. 100000.0 | 0.0 | 是 | input_mode=5 的减速度；0 = 用 config.decel_limit（再为 0 时用 accel_limit） |
 | `config.input_mode` | 182 | int32 | rw |  | 0 .. 9 | 2 | 是 | 输入整形模式（与 ODrive InputMode 编号一致）：0=忽略输入保持、1=直通、2=速度斜率（默认）、3=位置跟踪滤波、5=梯形位置规划、6=转矩斜坡、9=MIT(同直通)；4/7/8 不支持，按直通处理。它只整形设定值，控制环仍由 command.mode 选择 |
-| `config.input_bw` | 183 | float | rw | 1/s | 1.0 .. 200.0 | 10.0 | 是 | input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益 |
-| `config.torque_ramp_rate` | 184 | float | rw | N-m/s | 0.0 .. 10000.0 | 1.0 | 是 | input_mode=6（转矩斜坡）下前馈转矩的变化率；0 = 不限（直通）。只在阻抗/MIT 模式下生效 |
+| `config.input_bw` | 183 | float | rw | 1/s | 1.0 .. 200.0 | 20.0 | 是 | input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益 |
+| `config.torque_ramp_rate` | 184 | float | rw | N-m/s | 0.0 .. 10000.0 | 50.0 | 是 | input_mode=6（转矩斜坡）下前馈转矩的变化率；0 = 不限（直通）。只在阻抗/MIT 模式下生效 |
 | `config.enable_vel_limit` | 185 | bool | rw |  | — | 1 | 是 | 速度设定值限幅总开关：false 时 CSV/CSP/帧内 vel_limit 都不再受 config.v_max 约束（此时 command.v_des 的物理范围是 ±200 rad/s）。默认 true |
 | `config.enable_torque_vel_lim` | 186 | bool | rw |  | — | 0 | 是 | 阻抗/力矩/电流模式下的速度限制开关：打开后按 i_q <= (v_max - v)·vel_gain 限制推力，防止超过 v_max（默认关，与改动前行为一致） |
 | `config.enable_mtpa` | 287 | bool | rw |  | — | 0 | 是 | MTPA（每安培最大转矩）总开关：凸极电机（Ld<Lq）在 d 轴注入负电流，用磁阻转矩换更高的每安培转矩，转矩指令保持不变。默认关；SPM 电机（凸极指数 i_max·\|Ld-Lq\|/λ < 0.02）开了也自动退化为恒等；惯量/齿槽标定期间自动跳过。收益读 telemetry.mtpa_gain |
@@ -59,7 +59,7 @@ ID 由 `tools/endpoint_ids.json` 锁定，固件升级不会改变；`access` �
 | `config.pos_loop_prescaler` | 144 | int32 | rw |  | 1 .. 100 | 2 | 是 | 位置环分频：速度环 / 该值 = 位置环频率（默认 2 → 4 kHz）；位置环只在速度环执行的拍里执行 |
 | `config.gr` | 14 | float | rw |  | ≥ 0.001 | 9.0 | 是 | 减速比：转子圈 / 输出圈（门极关闭时才允许写）。CBL89 + MZW55 实测 9.0 |
 | `config.kt` | 15 | float | rw | N-m/A | ≥ 0.0001 | 1.0 | 是 | 转矩常数（标定得出；门极关闭时才允许写） |
-| `config.ppairs` | 16 | float | rw |  | 1.0 .. 64.0 | 14.0 | 是 | 极对数（标定得出；门极关闭时才允许写） |
+| `config.ppairs` | 16 | float | rw |  | 1.0 .. 64.0 | 11.0 | 是 | 极对数（标定得出；门极关闭时才允许写） |
 | `config.r_phase` | 17 | float | rw | Ohm | — | 0.0 | 是 | 单相电阻（标定得出） |
 | `config.l_d` | 133 | float | rw | H | 1e-06 .. 0.01 | 9.5e-05 | 是 | D 轴电感（标定得出；门极关闭时才允许写） |
 | `config.l_q` | 134 | float | rw | H | 1e-06 .. 0.01 | 0.000124 | 是 | Q 轴电感（标定得出；门极关闭时才允许写） |

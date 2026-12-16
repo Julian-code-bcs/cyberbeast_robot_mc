@@ -303,8 +303,9 @@ Same shape as upstream, with these N32 names:
   - **斜坡/轨迹有专用限值**（对齐 ODrive 的 `vel_ramp_rate` 与 `trap_traj.config.*`）：
     `config.vel_ramp_rate`（>0 时 VEL_RAMP 的加速与减速都用它）、
     `config.trap_vel_limit` / `trap_accel_limit` / `trap_decel_limit`。
-    默认全 0 = 沿用 `accel_limit`/`decel_limit`/`v_max`（`ml_limit_or()` /
-    `ml_trap_vel()` 负责回退，行为与没有这组参数时逐位一致）。
+    `vel_ramp_rate` 默认 50；`trap_*` 默认全 0 = 沿用
+    `accel_limit`/`decel_limit`/`v_max`（`ml_limit_or()` / `ml_trap_vel()`
+    负责回退）。
     ⚠ `trap_vel_limit` 只能收紧（与运行期限速取 min），不能放宽 —— 否则轨迹要求的
     速度位置环给不出，必然触发 `FAULT_POS`。
   - `motion_seed()` / 模式变化时清 `pos_trap.planned` 与 `pos_filter.seeded`，

@@ -562,13 +562,13 @@ rmc --interface slcan --channel COM3 factory-reset --yes
 | `config.pos_ff_gain` | — | 1.0 | CSP 帧间速度前馈；1 = 全前馈，0 = 关 |
 | `config.accel_limit` | rad/s² | 200 | 速度设定值的**加速**斜率（`input_mode=2` 时生效）；0 = 关。**CSP 想快就先放开它**，比加 `pos_gain` 安全：50 时 2 rad 阶跃过冲 22.9%，200 时 1.5% |
 | `config.decel_limit` | rad/s² | 200 | 速度设定值的**减速**斜率（`input_mode=2` 时生效）；0 = 与 `accel_limit` 相同 |
-| `config.vel_ramp_rate` | rad/s² | 0 | `input_mode=2` 的对称斜率（ODrive 的 `vel_ramp_rate`）：>0 时加速与减速都用它；0 = 用上面两个 |
+| `config.vel_ramp_rate` | rad/s² | 50 | `input_mode=2` 的对称斜率（ODrive 的 `vel_ramp_rate`）：>0 时加速与减速都用它；0 = 用上面两个 |
 | `config.trap_vel_limit` | rad/s | 0 | `input_mode=5` 的巡航速度上限（与帧内/`v_max` 限速取较小值）；0 = 用运行期限速 |
 | `config.trap_accel_limit` | rad/s² | 0 | `input_mode=5` 的加速度；0 = 用 `accel_limit` |
 | `config.trap_decel_limit` | rad/s² | 0 | `input_mode=5` 的减速度；0 = 用 `decel_limit` |
 | `config.input_mode` | — | 2 | 输入整形：0 忽略、1 直通、**2 速度斜率（默认）**、3 位置跟踪滤波、5 梯形位置规划、6 转矩斜坡、9 MIT；4/7/8 不支持（按直通） |
-| `config.input_bw` | 1/s | 10 | 只对 `input_mode=3` 有效；4 kHz 位置环上实际可用上限约 45，超了固件会自动压低增益 |
-| `config.torque_ramp_rate` | N·m/s | 1.0 | 只对 `input_mode=6` 有效：前馈转矩的斜率；0 = 不限 |
+| `config.input_bw` | 1/s | 20 | 只对 `input_mode=3` 有效；4 kHz 位置环上实际可用上限约 45，超了固件会自动压低增益 |
+| `config.torque_ramp_rate` | N·m/s | 50 | 只对 `input_mode=6` 有效：前馈转矩的斜率；0 = 不限 |
 | `config.mit_tau_max` | N·m | 5.0 | **力矩满量程**（输出轴）：MIT(`0x00/0x80`) 12 位力矩位域的定标，也是 `command.t_ff` / `TORQUE` / `CURRENT` / 旧协议 `SET_TFF` 的钳位上限；0 = 沿用 `I_MAX*KT*GR`。⚠ 这是**线上量程**，上位机必须用同一个值编解码；实际能出的力矩仍受 `I_MAX*KT*GR` 限制（4 A 时约 1.2 N·m，出厂上限 12 A 时约 3.6 N·m），超出的部分只是让电流环饱和 |
 | `config.p_max` | rad | 0 | 位置软限位（±，写入同时改 `config.p_min`）；**同时是 MIT(`0x00/0x80`) 16 位位置位域的满量程**：非 0 时按它编解码，为 0（默认 = 不限位）时固定按 **±12.5 rad**。⚠ 也是**线上量程**，上位机必须按同一规则（≤0 → 12.5）编解码，否则位置命令与反馈整体差 12.5 倍且不置错误码（看起来像"关节不动/反馈满偏"） |
 | `config.enable_vel_limit` | — | true | 关掉后 CSV/CSP 不再受 `config.v_max` 约束（`command.v_des` 的物理范围变成 ±200 rad/s） |
@@ -736,7 +736,7 @@ rmc set command.p_des 1.0
 - TRAP_TRAJ 会在**位置环**里生成位置+速度设定，速度直接做位置环前馈；中途改
   `command.p_des` 会从当前位置/速度重新规划，不会跳变。
 - `config.input_mode = 3` 是二阶跟踪滤波（不是规划，只是把设定值"跟"过去），
-  调节 `config.input_bw`（默认 10 1/s，越大跟得越快；4 kHz 位置环上约 45 就饱和）。
+  调节 `config.input_bw`（默认 20 1/s，越大跟得越快；4 kHz 位置环上约 45 就饱和）。
 - 这两个模式下 `config.pos_ff_gain` 的帧间前馈不参与（轨迹速度取代它）。
 - `config.input_mode = 1/9` 是直通（不做任何斜率限制）；`0` 是忽略输入（保持设定值）。
 - 阻抗/MIT 模式下想让力矩缓慢建立，用 `config.input_mode = 6` +

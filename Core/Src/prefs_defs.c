@@ -153,7 +153,7 @@ void config_apply_defaults(void){
 	KD_MAX = 5.0f;
 	GR = 9.0f;
 	KT = 1.0f;
-	PPAIRS = 14.0f;
+	PPAIRS = 11.0f;
 	R_PHASE = 0.0f;
 	R_NOMINAL = 0.0f;
 	R_TH = 0.0f;
@@ -197,8 +197,8 @@ void config_apply_defaults(void){
 	PRE_CALIBRATED = 0;
 	DECEL_LIMIT = 200.0f;
 	INPUT_MODE = 2;
-	INPUT_BW = 10.0f;
-	TORQUE_RAMP_RATE = 1.0f;
+	INPUT_BW = 20.0f;
+	TORQUE_RAMP_RATE = 50.0f;
 	VEL_LIMIT_EN = 1;
 	TORQUE_VEL_LIM_EN = 0;
 	GEAR_TEETH_FIRST = 30;
@@ -207,7 +207,7 @@ void config_apply_defaults(void){
 	GEAR_ZERO_COUNT = 0;
 	GEAR_REF_VALID = 0;
 	GEAR_SEC_REVERSED = 1;
-	VEL_RAMP_RATE = 0.0f;
+	VEL_RAMP_RATE = 50.0f;
 	TRAP_VEL_LIMIT = 0.0f;
 	TRAP_ACCEL_LIMIT = 0.0f;
 	TRAP_DECEL_LIMIT = 0.0f;
@@ -288,7 +288,7 @@ void config_apply_limits(void){
 	if(GR < 0.001f){GR = 0.001f;}
 	if(!isfinite(KT)){KT = 1.0f;}
 	if(KT < 0.0001f){KT = 0.0001f;}
-	if(!isfinite(PPAIRS)){PPAIRS = 14.0f;}
+	if(!isfinite(PPAIRS)){PPAIRS = 11.0f;}
 	if(PPAIRS < 1.0f){PPAIRS = 1.0f;}
 	if(PPAIRS > 64.0f){PPAIRS = 64.0f;}
 	if(!isfinite(R_PHASE)){R_PHASE = 0.0f;}
@@ -386,10 +386,10 @@ void config_apply_limits(void){
 	if(DECEL_LIMIT > 100000.0f){DECEL_LIMIT = 100000.0f;}
 	if(INPUT_MODE < 0){INPUT_MODE = 0;}
 	if(INPUT_MODE > 9){INPUT_MODE = 9;}
-	if(!isfinite(INPUT_BW)){INPUT_BW = 10.0f;}
+	if(!isfinite(INPUT_BW)){INPUT_BW = 20.0f;}
 	if(INPUT_BW < 1.0f){INPUT_BW = 1.0f;}
 	if(INPUT_BW > 200.0f){INPUT_BW = 200.0f;}
-	if(!isfinite(TORQUE_RAMP_RATE)){TORQUE_RAMP_RATE = 1.0f;}
+	if(!isfinite(TORQUE_RAMP_RATE)){TORQUE_RAMP_RATE = 50.0f;}
 	if(TORQUE_RAMP_RATE < 0.0f){TORQUE_RAMP_RATE = 0.0f;}
 	if(TORQUE_RAMP_RATE > 10000.0f){TORQUE_RAMP_RATE = 10000.0f;}
 	if(VEL_LIMIT_EN > 1){VEL_LIMIT_EN = 1;}
@@ -403,7 +403,7 @@ void config_apply_limits(void){
 	if(GEAR_ZERO_PHASE > 1.0f){GEAR_ZERO_PHASE = 1.0f;}
 	if(GEAR_REF_VALID > 1){GEAR_REF_VALID = 1;}
 	if(GEAR_SEC_REVERSED > 1){GEAR_SEC_REVERSED = 1;}
-	if(!isfinite(VEL_RAMP_RATE)){VEL_RAMP_RATE = 0.0f;}
+	if(!isfinite(VEL_RAMP_RATE)){VEL_RAMP_RATE = 50.0f;}
 	if(VEL_RAMP_RATE < 0.0f){VEL_RAMP_RATE = 0.0f;}
 	if(VEL_RAMP_RATE > 100000.0f){VEL_RAMP_RATE = 100000.0f;}
 	if(!isfinite(TRAP_VEL_LIMIT)){TRAP_VEL_LIMIT = 0.0f;}

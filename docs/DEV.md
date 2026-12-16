@@ -1391,15 +1391,16 @@ vel_integ = clamp(vel_integ, ±i_cmd_max);
 
 ### 斜坡 / 轨迹的限值从哪来（ODrive 对齐）
 
-ODrive 把"设定值限幅"拆成了几组独立参数，我们按同样结构补齐。**新参数默认全 0 =
-沿用通用值，行为与改动前完全一致**（`ml_limit_or()` / `ml_trap_vel()` 负责回退）：
+ODrive 把"设定值限幅"拆成了几组独立参数，我们按同样结构补齐。其中
+`vel_ramp_rate` 默认 50；`trap_*` 默认 0 = 沿用通用值（`ml_limit_or()` /
+`ml_trap_vel()` 负责回退）：
 
 | 场景 | ODrive | 本工程 | 默认 | 回退链 |
 |---|---|---|---|---|
-| 速度斜坡（VEL_RAMP）的速率 | `controller.config.vel_ramp_rate` | `config.vel_ramp_rate` | 0 | `>0` 时**加速与减速都用它**（对称，等同 ODrive）；`0` 时用 `accel_limit` / `decel_limit` |
+| 速度斜坡（VEL_RAMP）的速率 | `controller.config.vel_ramp_rate` | `config.vel_ramp_rate` | 50 | `>0` 时**加速与减速都用它**（对称，等同 ODrive）；`0` 时用 `accel_limit` / `decel_limit` |
 | 速度设定值上限（CSV/CSP） | `controller.config.vel_limit` | `config.v_max` | 65 | — |
-| 加速斜率（VEL_RAMP） | `controller.config.vel_ramp_rate` | `config.accel_limit` | 50 | `vel_ramp_rate = 0` 时才用它 |
-| 减速斜率（VEL_RAMP） | 同上（对称） | `config.decel_limit` | 50 | `vel_ramp_rate = 0` 时才用它 |
+| 加速斜率（VEL_RAMP） | `controller.config.vel_ramp_rate` | `config.accel_limit` | 200 | `vel_ramp_rate = 0` 时才用它 |
+| 减速斜率（VEL_RAMP） | 同上（对称） | `config.decel_limit` | 200 | `vel_ramp_rate = 0` 时才用它 |
 | 梯形规划的巡航速度 | `trap_traj.config.vel_limit` | `config.trap_vel_limit` | 0 | `0` → 运行期限速（`controller.v_limit`，即帧内 vel_limit 或 `config.v_max`）；`>0` → **与运行期限速取 min**（与 ODrive 的"先轨迹限速、再被 controller.vel_limit 夹"等价） |
 | 梯形规划的加速度 | `trap_traj.config.accel_limit` | `config.trap_accel_limit` | 0 | `0` → `config.accel_limit` |
 | 梯形规划的减速度 | `trap_traj.config.decel_limit` | `config.trap_decel_limit` | 0 | `0` → `config.decel_limit`（再为 0 → `accel_limit`） |
@@ -2718,7 +2719,7 @@ get/set/monitor/backup/restore` 与 `motion` 都能用（见“CANopen 与 rmc �
 | `controller.config.input_mode` / `input_filter_bandwidth` / `torque_ramp_rate` | `config.input_mode` / `input_bw` / `torque_ramp_rate` | ✅ 见"输入整形" |
 | `controller.config.enable_vel_limit` / `enable_torque_mode_vel_limit` | `config.enable_vel_limit` / `enable_torque_vel_lim` | ✅ |
 | `trap_traj.config.vel_limit` / `accel_limit` / `decel_limit` | `config.trap_vel_limit` / `trap_accel_limit` / `trap_decel_limit` | ✅ 独立三元组，默认 0 = 退回 `v_max`/`accel_limit`/`decel_limit`；巡航速度与运行期限速取 min |
-| `controller.config.vel_ramp_rate` | `config.vel_ramp_rate` | ✅ 默认 0 = 用 `accel_limit`/`decel_limit`；>0 时对称斜坡 |
+| `controller.config.vel_ramp_rate` | `config.vel_ramp_rate` | ✅ 默认 50；设为 0 时改用 `accel_limit`/`decel_limit` |
 | `config.sensor_mode`（遥测） | `telemetry.sensor_mode` | ✅ 恒 0（无无感估计器） |
 | `controller.mechanical_power`（遥测） | `telemetry.mechanical_power` | ✅ |
 | `current_control.Id_setpoint` / `Iq_setpoint`（遥测） | `telemetry.i_d_des` / `telemetry.i_q_des` | ✅ |

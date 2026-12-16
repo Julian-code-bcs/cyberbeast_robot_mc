@@ -255,7 +255,7 @@
       "unit": "rad/s^2",
       "brief": "input_mode=2（速度斜坡）的对称斜率（对应 ODrive 的 controller.config.vel_ramp_rate）：>0 时加速与减速都用它；0 = 沿用 accel_limit / decel_limit",
       "persist": true,
-      "default": 0.0
+      "default": 50.0
     },
     {
       "name": "config.trap_vel_limit",
@@ -314,7 +314,7 @@
       "unit": "1/s",
       "brief": "input_mode=3（位置跟踪滤波）的跟踪带宽；离散稳定限制在 4 kHz 位置环上约 45 1/s，超了固件会自动压低增益",
       "persist": true,
-      "default": 10.0
+      "default": 20.0
     },
     {
       "name": "config.torque_ramp_rate",
@@ -326,7 +326,7 @@
       "unit": "N-m/s",
       "brief": "input_mode=6（转矩斜坡）下前馈转矩的变化率；0 = 不限（直通）。只在阻抗/MIT 模式下生效",
       "persist": true,
-      "default": 1.0
+      "default": 50.0
     },
     {
       "name": "config.enable_vel_limit",
