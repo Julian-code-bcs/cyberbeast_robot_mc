@@ -2,7 +2,7 @@
  "_comment": "CANopen object dictionary - single source of truth. Run `make canopen` after editing (regenerates Core/Inc/OD.h, Core/Src/OD.c and canopen/robot_mc.eds). Storage: default = variable in OD_RAM, \"ref\" = points at an existing firmware macro/variable, \"io\" = application callback (OD_ext_Hxxxx, see canopen_app.c).",
  "device": {
   "name": "robot_mc",
-  "vendor_name": "Cheetah",
+  "vendor_name": "CyberBeast",
   "product_name": "robot_mc FOC servo drive",
   "vendor_id": 0,
   "product_code": 473,

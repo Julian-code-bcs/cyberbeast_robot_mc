@@ -12,7 +12,7 @@ ModificationDate=12-08-2026
 ModifiedBy=gen_canopen_od.py
 
 [DeviceInfo]
-VendorName=Cheetah
+VendorName=CyberBeast
 VendorNumber=0
 ProductName=robot_mc FOC servo drive
 ProductNumber=473
