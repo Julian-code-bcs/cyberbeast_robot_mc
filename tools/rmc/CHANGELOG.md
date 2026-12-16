@@ -1,5 +1,15 @@
 # 变更记录
 
+## 0.5.2
+
+- **修复 N32 bootloader 重复 SYNC 兼容性**：N32 OpenBootloader 在协议已经检测
+  并进入命令模式后，再收到 SYNC（ID `0x128` + `0x7F`）会当作未知命令回 NACK；
+  `rmc` 现在把这种 NACK 视为“bootloader 已在命令模式”，不再报
+  `SYNC 没有拿到 ACK（0x1F）`。修复 App 连不上、`--no-enter` 或
+  `rmc recover` 走外层的等待 SYNC 后再进入 `upgrade()` 时的 N32 失败。
+- 新增回归测试：连续两次 SYNC 时第二次返回 NACK 仍能继续升级；CLI 的 flash/
+  recover/erase-config 回退路径和 shell 路径改用模拟 N32 行为的 fake bootloader。
+
 ## 0.5.1
 
 - **恢复出厂不依赖 App**：`rmc erase-config --yes --bootloader`（等价 `--no-enter`）

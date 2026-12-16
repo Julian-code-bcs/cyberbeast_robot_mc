@@ -21,6 +21,10 @@ pip install robotmc                 # 基础功能（CAN + shell + 补全）
 pip install "robotmc[plot]"         # 另外装 matplotlib（liveplotter）
 ```
 
+直接使用仓库源码时，在
+`tools/rmc` 目录执行 `pip install -e .`，或在仓库根目录执行
+`pip install -e tools/rmc`；已经安装了 0.5.1 或更早版本时必须重装/升级后才会生效。
+
 Windows / Linux 都支持。CAN 适配器按后端另需：
 
 | 后端 | 需要 |
@@ -442,6 +446,10 @@ rmc --channel COM7 recover build/robot_mc.bin --wait 60
   自动重新 SYNC 再擦一次；写入/回读校验遇到丢帧（例如
   `等待 CAN 帧超时（期望 ID 0x000, 0x011）`）也会**重新握手并重试当前块**，不会
   直接把整次升级判死。
+- N32 OpenBootloader 在协议检测完成后再收到 SYNC（ID `0x128` + `0x7F`）会当成
+  未知命令回 NACK；`rmc` 把这种 NACK 视为“bootloader 已在命令模式，继续”，所以
+  `flash`/`recover`/`erase-config --bootloader` 的“先等 SYNC 再升级”不会因此失败
+  （0.5.3 修复）。
 - `rmc flash` 如果**连不上 App**（典型状态：上次升级失败后设备停在 bootloader，
   或已从坏镜像启动），会自动改按 bootloader 继续；失败时打印 `rmc recover` 提示。
 - **变砖恢复**（App 起不来、连不上，工具一直报 SYNC 超时）：`rmc recover <固件>`
@@ -595,7 +603,7 @@ python tools/mc_ep.py --can --interface udp_multicast \
 python -m build
 python -m venv .venv-rmc
 .venv-rmc\Scripts\activate            # Linux: source .venv-rmc/bin/activate
-pip install dist/robotmc-0.5.0-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
+pip install dist/robotmc-0.5.2-py3-none-any.whl   # 版本号按 dist/ 里的实际文件
 rmc --version
 ```
 

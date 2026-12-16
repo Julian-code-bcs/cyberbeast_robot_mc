@@ -21,10 +21,12 @@ ACK = 0x79
 class FakeBootloader:
     """最小 OpenBootloader：只实现 upgrade 流程用到的命令。"""
 
-    def __init__(self, bus, size=0x80000):
+    def __init__(self, bus, size=0x80000, layout=None,
+                 nack_repeated_sync=False):
         self.bus = bus
         self.memory = bytearray(b"\xFF" * size)
         self.synced = False
+        self.nack_repeated_sync = nack_repeated_sync
         self.erased_pages = []
         self.ignore_erase_pages = set()
         self.erase_attempts = 0
@@ -66,6 +68,11 @@ class FakeBootloader:
 
     def _handle(self, can_id, data):
         if can_id == ota.SYNC_ID and data[:1] == bytes([ota.SYNC_BYTE]):
+            if self.synced and self.nack_repeated_sync:
+                # N32 OpenBootloader 在协议检测完成后会把再次收到的 SYNC 当成
+                # 未知命令，回 NACK；这仍然是有效的“bootloader 在线”应答。
+                self._send(can_id, bytes([ota.NACK]))
+                return
             self.synced = True
             self._send(can_id, bytes([ACK]))
             return
@@ -491,6 +498,23 @@ def test_wait_for_sync_finds_powering_bootloader():
         device_bus.shutdown()
 
 
+def test_repeated_sync_nack_means_bootloader_already_in_command_mode():
+    channel = "rmc_ota_repeated_sync_nack"
+    device_bus = can.Bus(interface="virtual", channel=channel)
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
+    client_bus = _bus(channel)
+    messages = []
+    client = ota.Bootloader(client_bus, timeout=0.2, log=messages.append)
+    try:
+        client.sync()       # first handshake: ACK
+        client.sync()       # N32 bootloader in command mode: NACK, still valid
+    finally:
+        client_bus.close()
+        fake.stop()
+        device_bus.shutdown()
+    assert any("SYNC 返回 NACK" in message for message in messages)
+
+
 def test_wait_for_sync_times_out_without_device():
     channel = "rmc_ota_wait_sync_empty"
     device_bus = can.Bus(interface="virtual", channel=channel)
@@ -546,7 +570,7 @@ def test_cli_flash_falls_back_to_bootloader_when_app_unreachable(tmp_path, monke
     """上次升级失败后设备停在 bootloader：flash 不能卡在“连 App”上。"""
     channel = "rmc_ota_cli_fallback"
     device_bus = can.Bus(interface="virtual", channel=channel)
-    fake = FakeBootloader(device_bus).start()
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
     image = bytes(range(64))
     path = tmp_path / "fw.bin"
     path.write_bytes(image)
@@ -568,7 +592,7 @@ def test_cli_flash_falls_back_to_bootloader_when_app_unreachable(tmp_path, monke
 def test_cli_recover_flashes_device_stuck_in_bootloader(tmp_path):
     channel = "rmc_ota_cli_recover"
     device_bus = can.Bus(interface="virtual", channel=channel)
-    fake = FakeBootloader(device_bus).start()
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
     image = bytes(range(96))
     path = tmp_path / "fw.bin"
     path.write_bytes(image)
@@ -703,7 +727,7 @@ def test_shell_flash_without_connected_device_uses_cli_channel(tmp_path):
 
     channel = "rmc_shell_flash_recovery"
     device_bus = can.Bus(interface="virtual", channel=channel)
-    fake = FakeBootloader(device_bus).start()
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
     session = shell.ShellSession(
         connect_kwargs={"interface": "virtual", "channel": channel})
     namespace = shell.build_namespace(session, lambda: {})
@@ -831,7 +855,7 @@ def test_cli_erase_config_requires_yes():
 def test_cli_erase_config_from_bootloader():
     channel = "rmc_ota_cli_erase_config"
     device_bus = can.Bus(interface="virtual", channel=channel)
-    fake = FakeBootloader(device_bus).start()
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
     try:
         code, out, _err = _run_cli(
             ["--interface", "virtual", "--channel", channel, "erase-config",
@@ -848,7 +872,7 @@ def test_cli_erase_config_from_bootloader():
 def test_cli_erase_config_falls_back_when_app_unreachable(monkeypatch):
     channel = "rmc_ota_cli_erase_config_fallback"
     device_bus = can.Bus(interface="virtual", channel=channel)
-    fake = FakeBootloader(device_bus).start()
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
     monkeypatch.setattr("rmc.cli.connect", lambda **kwargs: (_ for _ in ()).throw(
         EpError("设备没有回应描述符请求")))
     try:
@@ -891,7 +915,7 @@ def test_shell_erase_config_from_bootloader():
 
     channel = "rmc_shell_erase_config"
     device_bus = can.Bus(interface="virtual", channel=channel)
-    fake = FakeBootloader(device_bus).start()
+    fake = FakeBootloader(device_bus, nack_repeated_sync=True).start()
     session = shell.ShellSession(
         connect_kwargs={"interface": "virtual", "channel": channel})
     namespace = shell.build_namespace(session, lambda: {})

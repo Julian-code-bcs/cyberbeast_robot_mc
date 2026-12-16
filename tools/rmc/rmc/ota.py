@@ -290,13 +290,23 @@ class Bootloader:
     # -- 命令 -------------------------------------------------------------
 
     def sync(self, timeout: Optional[float] = None) -> None:
-        """握手。老 bootloader 的 ACK 发在 ID 0x000（TxHeader 未更新），两种都认。"""
+        """握手。老 bootloader 的 ACK 发在 ID 0x000（TxHeader 未更新），两种都认。
+
+        N32 OpenBootloader 在协议检测完成后再收到 SYNC（ID 0x128）会把它当成
+        未知命令并回 NACK；这表示 bootloader 已经在命令模式，可以继续，不应
+        当作握手失败。HPM 版本也兼容这个处理。
+        """
         self.flush()
         self._send(self.sync_id, bytes([SYNC_BYTE]))
         _rx, data = self._recv((self.sync_id, 0x000), timeout=timeout)
-        if not data or data[0] != ACK:
+        if not data:
+            raise BootloaderError("SYNC 没有拿到 ACK/NACK（无数据）")
+        if data[0] == NACK:
+            self.log("SYNC 返回 NACK（bootloader 已在命令模式），继续")
+            return
+        if data[0] != ACK:
             raise BootloaderError("SYNC 没有拿到 ACK（%s）"
-                                  % ("无数据" if not data else "0x%02X" % data[0]))
+                                  % ("0x%02X" % data[0]))
 
     def get_version(self) -> Tuple[int, bytes]:
         self._command(CMD_GET_VERSION, b"")
@@ -416,7 +426,7 @@ def wait_for_sync(bus, seconds: float, timeout: float = 0.15,
     while True:
         try:
             client.sync(timeout=timeout)
-            log("bootloader 握手成功（SYNC ACK）")
+            log("bootloader 握手成功")
             return True
         except BootloaderError:
             pass
@@ -474,7 +484,7 @@ def _sync_with_retry(client: Bootloader, attempts: int, log: Log,
     for index in range(max(1, attempts)):
         try:
             client.sync(timeout=timeout)
-            log("bootloader 握手成功（SYNC ACK）")
+            log("bootloader 握手成功")
             return
         except BootloaderError as error:
             last = error
