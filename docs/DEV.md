@@ -2793,6 +2793,16 @@ torque_frame/current_frame` 复用同一套限幅/状态更新，两套协议不
 - **对象字典唯一真源是 `canopen/od.json`**。`make canopen` 生成 `Core/Inc/OD.h`、
   `Core/Src/OD.c`、`canopen/robot_mc.eds`，以及 rmc 的
   `tools/rmc/rmc/canopen_od.py`；`make check` 会同时校验四份是否过期。
+- **EDS 版本管理**：`od.json` 的 `device.eds_version`（SemVer）是版本真源；
+  `device.eds_date` / `eds_creation_date` 用 ISO 日期（`YYYY-MM-DD`），生成器写进 EDS
+  时转成 `DD-MM-YYYY`。`make canopen` 输出 `[FileInfo]` 的 `FileVersion` = major、
+  `FileRevision` = minor，完整版本号同时写进 `Description`；改动 OD 时同步升版本并
+  更新 `canopen/CHANGELOG.md`。major = 不兼容变更（对象重排/删除/改类型、访问权限、
+  单位或语义、默认 PDO 映射），minor = 向后兼容新增，patch = 只改描述/注释。
+  `DeviceInfo RevisionNumber` 与 OD `0x1018:03` 由 `device.revision` 统一生成
+  （`@DEVICE_REVISION@` 占位符），不要用来表示 EDS 文件版本。
+  发布 `eds-vX.Y.Z` tag 时，交付文件用 `robot_mc_vX.Y.Z.eds` 命名，并附
+  `canopen/CHANGELOG.md` 和 SHA-256。
 - rmc 的 CANopen 链路（`tools/rmc/rmc/canopen.py`）：
   - SDO **expedited + segmented**（`0x100A` 字符串、任意 >4 字节对象）；
   - `od.x<index>.<name>` 暴露全量 OD，常用对象有别名
@@ -3172,6 +3182,9 @@ python tools/flash_jlink.py --bin build/robot_mc.bin   # GNU 构建产物也可�
       且台架 `python tools/canopen_test.py odcheck` **PASS**（EDS/OD 与固件实测逐对象
       一致：含 `0x100A` 版本号、`0x6502` 支持模式位、PDO 映射 `sub0` 计数）；
       默认 PDO 映射或 `0x6502` 有变动时必须重跑；
+- [ ] **CANopen EDS 版本**：改了 OD 时按 SemVer 更新 `canopen/od.json` 的
+      `device.eds_version` / `eds_date`，同步更新 `canopen/CHANGELOG.md`；发布说明
+      里写明 EDS 版本，并打对应的 `eds-vX.Y.Z` tag；
 - [ ] GNU Make 和 Keil AC6 都能干净构建；`make size` 镜像 < `0x0807C000`
       （app 从 `0x08008000` 起，最多 `0x74000`）；
 - [ ] `make hosttest` + 台架清单通过（含 USB 复合设备的 CDC/vendor 两条传输）；
@@ -3184,7 +3197,7 @@ python tools/flash_jlink.py --bin build/robot_mc.bin   # GNU 构建产物也可�
 
 ## 接口变更规则
 
-对外契约只有三样：endpoint 协议、描述符、配置记录格式。
+对外契约：endpoint 协议、描述符、配置记录格式、CANopen OD/EDS。
 
 - **endpoint 协议**语义变化 → `EP_PROTOCOL_VERSION` +1（当前 2；v2 增加了
   bit14 读写标志，v1 的"空 payload 即执行"已移除）。**例外**：动作端点重新
@@ -3193,6 +3206,9 @@ python tools/flash_jlink.py --bin build/robot_mc.bin   # GNU 构建产物也可�
 - **描述符**内容变化 → CRC 自动变，旧上位机会收到 `EP_ERR_VERSION`。
   改名不改 ID；改单位/含义用新 ID。
 - **配置格式**变化 → `PREFS_SCHEMA` +1 + 迁移函数。
+- **CANopen OD/EDS** 变化 → 按 SemVer 更新 `device.eds_version`（major=不兼容、
+  minor=向后兼容新增、patch=仅描述），同步 `canopen/CHANGELOG.md`；
+  `make canopen` 生成 EDS 头里的版本和日期。
 - **Flash 分区**变化 → 必须重新验证 bootloader 契约。
 
 每次变化同步更新 [README](README.md) 的版本矩阵和本文档对应章节。

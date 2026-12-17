@@ -5,6 +5,9 @@
   "vendor_name": "CyberBeast",
   "product_name": "robot_mc FOC servo drive",
   "description": "robot_mc FOC drive, CiA 301/402. Fixed units: 0x608F = position units per output-shaft rev (CANOPEN_POS_UNITS, default 65536), 0x6091 = 1:1 read-only. Factor group 0x6093/6094/6095/6096/6097 is not supported.",
+  "eds_version": "1.0.0",
+  "eds_date": "2026-12-17",
+  "eds_creation_date": "2026-08-12",
   "vendor_id": 0,
   "product_code": 473,
   "revision": 1
@@ -190,7 +193,7 @@
    "name": "revision_number",
    "type": "uint32",
    "access": "ro",
-   "default": "1"
+   "default": "@DEVICE_REVISION@"
   },
   {
    "index": 4120,

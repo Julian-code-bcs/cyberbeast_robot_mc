@@ -1,14 +1,14 @@
 [FileInfo]
 FileName=robot_mc.eds
 FileVersion=1
-FileRevision=1
+FileRevision=0
 EDSVersion=4.0
-Description=robot_mc FOC drive, CiA 301/402. Fixed units: 0x608F = position units per output-shaft rev (CANOPEN_POS_UNITS, default 65536), 0x6091 = 1:1 read-only. Factor group 0x6093/6094/6095/6096/6097 is not supported.
+Description=robot_mc FOC drive, CiA 301/402. Fixed units: 0x608F = position units per output-shaft rev (CANOPEN_POS_UNITS, default 65536), 0x6091 = 1:1 read-only. Factor group 0x6093/6094/6095/6096/6097 is not supported. (EDS 1.0.0)
 CreationTime=12:00PM
 CreationDate=12-08-2026
 CreatedBy=gen_canopen_od.py
 ModificationTime=12:00PM
-ModificationDate=12-08-2026
+ModificationDate=17-12-2026
 ModifiedBy=gen_canopen_od.py
 
 [DeviceInfo]

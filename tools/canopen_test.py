@@ -33,6 +33,7 @@
 """
 
 import argparse
+import json
 import os
 import re
 import struct
@@ -1353,6 +1354,46 @@ def check_eds_nodeid():
           _eds_int("$NODEID+0x200", 5) == 0x205)
 
 
+def _eds_header(path):
+    sections = {}
+    cur = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            line = raw.strip()
+            if line.startswith("[") and line.endswith("]"):
+                cur = line[1:-1]
+                sections.setdefault(cur, {})
+            elif cur and "=" in line:
+                k, v = line.split("=", 1)
+                sections[cur][k.strip()] = v.strip()
+    return sections
+
+
+def check_eds_version():
+    """EDS 版本元数据由 od.json 的 device.eds_version/eds_date 生成。"""
+    print("[EDS 版本]")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "canopen", "od.json"), encoding="utf-8") as f:
+        od = json.load(f)
+    eds = _eds_header(os.path.join(root, "canopen", "robot_mc.eds"))
+    info = od.get("device", {})
+    ver = str(info.get("eds_version", ""))
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", ver)
+    check("od.json 有 SemVer eds_version", m is not None, ver)
+    if m:
+        fi = eds.get("FileInfo", {})
+        check("EDS FileVersion/FileRevision = major/minor",
+              (fi.get("FileVersion"), fi.get("FileRevision")) == (m.group(1), m.group(2)),
+              "%s/%s" % (fi.get("FileVersion"), fi.get("FileRevision")))
+        check("EDS Description 带完整版本", ("(EDS %s)" % ver) in fi.get("Description", ""))
+    rev = int(info.get("revision", 1))
+    check("EDS DeviceInfo RevisionNumber = device.revision",
+          eds.get("DeviceInfo", {}).get("RevisionNumber") == str(rev))
+    check("0x1018:03 default = device.revision",
+          _parse_eds(os.path.join(root, "canopen", "robot_mc.eds")).get(
+              (0x1018, 3), {}).get("DefaultValue") == str(rev))
+
+
 def run_selftest():
     channel = "canopen_selftest"
     master_bus = can.Bus(interface="virtual", channel=channel)
@@ -1481,6 +1522,7 @@ def cmd_selftest(args):
         raise SystemExit("需要 python-can：pip install python-can")
     check_wire_format()
     check_eds_nodeid()
+    check_eds_version()
     run_selftest()
     print("\n%d 通过 / %d 失败" % (CHECKS["pass"], CHECKS["fail"]))
     return 0 if CHECKS["fail"] == 0 else 1

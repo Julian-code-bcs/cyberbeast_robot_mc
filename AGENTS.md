@@ -661,6 +661,12 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   想保留原行为要在回调里调 `OD_readOriginal`/`OD_writeOriginal`。
   生成器还支持 `object_name`（覆盖 EDS 对象级 ParameterName）和 `note`
   （生成 EDS 的 `;` 注释，用来写清单位/factor-group 限制）。
+- **EDS 版本管理**：`device.eds_version`（SemVer）是版本真源，`device.eds_date` /
+  `eds_creation_date` 用 ISO 日期；生成器输出 `[FileInfo]` 的 `FileVersion`=major、
+  `FileRevision`=minor 和带完整版本的 `Description`。改 OD 时同步升版本并更新
+  `canopen/CHANGELOG.md`（major=不兼容、minor=兼容新增、patch=仅描述）。
+  `DeviceInfo RevisionNumber` 和 `0x1018:03` 都从 `device.revision` 生成
+  （`@DEVICE_REVISION@`），不能用来表示 EDS 版本。
 - **默认 PDO**（`od.json` 里已配好，主站不改映射即可跑）：
   RPDO1 = 控制字+模式+**目标位置**（CSP）、RPDO2 = 控制字+模式+**目标速度**（CSV）、
   RPDO3 = 控制字+模式+**目标转矩**（CST）、RPDO4 = 控制字+模式（自定义主站用），

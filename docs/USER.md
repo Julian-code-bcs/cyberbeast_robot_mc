@@ -270,6 +270,9 @@ rmc --protocol canopen --can-id 5 call action.save
   `:02..:05` 是只读的 `telemetry.current_k_d/k_q/ki_d/ki_q`，
   `:06..:08` 是速度环 P/I 和位置环 P。编码器标定结果只读：
   `0x2001:01..:03` = `config.e_zero / config.m_zero / config.phase_order`。
+- **EDS 版本**：当前 `1.0.0`，看 EDS 文件头 `[FileInfo]`（`FileVersion`/`FileRevision`
+  和 `Description` 里的完整版本），变更记录见 `canopen/CHANGELOG.md`。
+  `0x1018:03` 是设备 revision（当前 1），不是 EDS 文件版本。
 - **CANopen 下的标定**（客户出货板没有串口菜单，这是唯一入口）：
 
   ```bash

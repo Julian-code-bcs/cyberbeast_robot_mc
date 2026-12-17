@@ -41,6 +41,11 @@ Storage of the value, three mutually exclusive kinds:
     * ``"io": true``     - application callback; the generated code exposes
       ``OD_ext_H<index>`` for ``OD_extension_init()`` (see canopen_app.c).
 
+Device metadata (``od["device"]``) also drives the EDS header and identity:
+``eds_version`` (SemVer, required), ``eds_date`` / ``eds_creation_date``
+(ISO dates), and ``revision`` (also substituted for ``@DEVICE_REVISION@``
+in defaults, keeping EDS ``RevisionNumber`` and OD ``0x1018:03`` in sync).
+
 CANopenNode notes
 -----------------
 * ``OD.c`` must ``#define OD_DEFINITION`` before including
@@ -50,6 +55,7 @@ CANopenNode notes
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -377,6 +383,22 @@ def eds_value(entry, value):
     return str(value)
 
 
+def parse_eds_version(text):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(text).strip())
+    if not m:
+        raise SystemExit("device.eds_version 必须是 major.minor.patch：%r" % (text,))
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def eds_date_field(text, field):
+    """od.json 用 ISO 日期，EDS 用 DD-MM-YYYY。"""
+    try:
+        d = datetime.date.fromisoformat(str(text).strip())
+    except (TypeError, ValueError):
+        raise SystemExit("device.%s 必须是 YYYY-MM-DD：%r" % (field, text))
+    return d.strftime("%d-%m-%Y")
+
+
 def emit_eds(od, groups):
     info = od.get("device", {})
     name = info.get("name", "robot_mc")
@@ -385,6 +407,18 @@ def emit_eds(od, groups):
     description = info.get(
         "description",
         "CANopen CiA 301/402 device profile for the robot_mc FOC drive")
+    if not info.get("eds_version"):
+        raise SystemExit("od.json device.eds_version 缺失（EDS 版本管理需要）")
+    eds_version = str(info["eds_version"])
+    eds_major, eds_minor, _eds_patch = parse_eds_version(eds_version)
+    description = "%s (EDS %s)" % (description, eds_version)
+    if len(description) > 243:
+        raise SystemExit("EDS Description 超过 243 字符：%d" % len(description))
+    if not info.get("eds_date"):
+        raise SystemExit("od.json device.eds_date 缺失（EDS 修改日期）")
+    eds_date = eds_date_field(info["eds_date"], "eds_date")
+    eds_creation_date = eds_date_field(
+        info.get("eds_creation_date", info["eds_date"]), "eds_creation_date")
     vendor_id = int(info.get("vendor_id", 0))
     product_id = int(info.get("product_code", 0))
     revision = int(info.get("revision", 1))
@@ -392,11 +426,12 @@ def emit_eds(od, groups):
     out = []
     out.append("[FileInfo]\n")
     out.append("FileName=%s.eds\n" % name)
-    out.append("FileVersion=1\nFileRevision=1\nEDSVersion=4.0\n")
+    out.append("FileVersion=%d\nFileRevision=%d\nEDSVersion=4.0\n" % (
+        eds_major, eds_minor))
     out.append("Description=%s\n" % description)
-    out.append("CreationTime=12:00PM\nCreationDate=12-08-2026\n")
+    out.append("CreationTime=12:00PM\nCreationDate=%s\n" % eds_creation_date)
     out.append("CreatedBy=gen_canopen_od.py\n")
-    out.append("ModificationTime=12:00PM\nModificationDate=12-08-2026\n")
+    out.append("ModificationTime=12:00PM\nModificationDate=%s\n" % eds_date)
     out.append("ModifiedBy=gen_canopen_od.py\n\n")
 
     out.append("[DeviceInfo]\n")
@@ -644,11 +679,12 @@ def emit_rmc_table(od, groups):
     return "".join(out)
 
 
-def resolve_fw_version(od, root):
-    """把 od.json 里 default 的 "@FW_VERSION@" 占位符换成 main.h 的 FW_VERSION_*。
+def resolve_version_placeholders(od, root):
+    """替换 od.json default 里的版本占位符。
 
-    固件版本只有 `Core/Inc/main.h` 一处真源（见 AGENTS.md），EDS/OD 的 0x100A
-    不能硬编码，否则每次升版本都会和实际固件脱节（`canopen_test.py odcheck` 会检出）。"""
+    @FW_VERSION@ 来自 `Core/Inc/main.h`（唯一真源），@DEVICE_REVISION@ 来自
+    `device.revision`；EDS/OD 的版本字段不能硬编码，否则会和固件/设备 revision
+    脱节（`canopen_test.py odcheck` 会检出）。"""
     try:
         with open(os.path.join(root, "Core/Inc/main.h"), encoding="utf-8",
                   errors="replace") as f:
@@ -662,13 +698,22 @@ def resolve_fw_version(od, root):
             raise SystemExit("main.h 里找不到 FW_VERSION_%s（0x100A 需要固件版本）" % key)
         parts.append(m.group(1))
     text = ".".join(parts)
+    try:
+        device_revision = str(int(od.get("device", {}).get("revision", 1)))
+    except (TypeError, ValueError):
+        raise SystemExit("device.revision 必须是整数")
     for o in od["objects"]:
         d = o.get("default")
-        if isinstance(d, str) and "@FW_VERSION@" in d:
-            o["default"] = d.replace("@FW_VERSION@", text)
-    # 占位符漏进 OD.c/EDS 会让主站读到 "@FW_VERSION@" 这种垃圾字符串
+        if isinstance(d, str):
+            if "@FW_VERSION@" in d:
+                d = d.replace("@FW_VERSION@", text)
+            if "@DEVICE_REVISION@" in d:
+                d = d.replace("@DEVICE_REVISION@", device_revision)
+            o["default"] = d
+    # 占位符漏进 OD.c/EDS 会让主站读到 "@..." 这种垃圾字符串
     left = [o["name"] for o in od["objects"]
-            if isinstance(o.get("default"), str) and "@FW_VERSION@" in o["default"]]
+            if isinstance(o.get("default"), str)
+            and ("@FW_VERSION@" in o["default"] or "@DEVICE_REVISION@" in o["default"])]
     if left:
         raise SystemExit("占位符未被替换：%s" % ", ".join(left))
 
@@ -689,7 +734,7 @@ def main():
     with open(od_path, encoding="utf-8") as f:
         od = json.load(f)
 
-    resolve_fw_version(od, root)
+    resolve_version_placeholders(od, root)
 
     groups = group(od["objects"])
     outputs = [
