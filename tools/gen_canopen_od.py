@@ -22,6 +22,12 @@ One entry per sub-index, grouped by ``index``::
     * ``count`` (with sub 0) declares an ARRAY; sub-index 0 becomes the count.
     * several entries with the same index declare a RECORD; sub-index 0
       becomes the highest sub-index.
+    * optional ``object_name`` on a RECORD/ARRAY entry overrides the EDS
+      section's ParameterName (the generated C identifiers still use ``name``).
+    * optional ``note`` is emitted as a ``;`` comment in the EDS before that
+      entry's section; used to document fixed-unit / unsupported-object rules.
+    * optional ``eds_default`` overrides only the EDS DefaultValue (the runtime
+      OD default stays ``default``); used for ``$NODEID+...`` COB-IDs.
     * ``type``: uint8/uint16/uint32/int8/int16/int32/real32/string
       (``string`` needs ``len``).
     * ``access``: ro / rw / wo / const.
@@ -134,6 +140,14 @@ def group(entries):
 
 def max_sub(groups_subs):
     return max(int(e["sub"]) for e in groups_subs)
+
+
+def object_name_of(subs):
+    """EDS 对象级 ParameterName：优先用显式的 object_name，否则沿用首个子索引名。"""
+    for e in subs:
+        if e.get("object_name"):
+            return e["object_name"]
+    return subs[0]["name"]
 
 
 def sub0_value(idx, subs):
@@ -368,6 +382,9 @@ def emit_eds(od, groups):
     name = info.get("name", "robot_mc")
     vendor = info.get("vendor_name", "Cheetah")
     product = info.get("product_name", "robot_mc servo drive")
+    description = info.get(
+        "description",
+        "CANopen CiA 301/402 device profile for the robot_mc FOC drive")
     vendor_id = int(info.get("vendor_id", 0))
     product_id = int(info.get("product_code", 0))
     revision = int(info.get("revision", 1))
@@ -376,7 +393,7 @@ def emit_eds(od, groups):
     out.append("[FileInfo]\n")
     out.append("FileName=%s.eds\n" % name)
     out.append("FileVersion=1\nFileRevision=1\nEDSVersion=4.0\n")
-    out.append("Description=CANopen CiA 301/402 device profile for the robot_mc FOC drive\n")
+    out.append("Description=%s\n" % description)
     out.append("CreationTime=12:00PM\nCreationDate=12-08-2026\n")
     out.append("CreatedBy=gen_canopen_od.py\n")
     out.append("ModificationTime=12:00PM\nModificationDate=12-08-2026\n")
@@ -417,19 +434,28 @@ def emit_eds(od, groups):
     index_list("ManufacturerObjects", manufacturer)
     index_list("ProfileObjects", profile)
 
+    def emit_note(entry):
+        text = entry.get("note")
+        if text:
+            for line in str(text).splitlines():
+                out.append("; %s\n" % line)
+
     for idx, kind, subs in groups:
         e0 = subs[0]
         if kind == "VAR":
+            emit_note(e0)
             out.append("[%04X]\n" % idx)
-            out.append("ParameterName=%s\n" % e0["name"])
+            out.append("ParameterName=%s\n" % object_name_of(subs))
             out.append("ObjectType=0x7\n")
             out.append("DataType=%s\n" % TYPE_INFO[e0["type"]][2])
             out.append("AccessType=%s\n" % ACCESS_EDS[e0.get("access", "ro")])
-            out.append("DefaultValue=%s\n" % eds_value(e0, e0.get("default", 0)))
+            out.append("DefaultValue=%s\n" % eds_value(
+                e0, e0.get("eds_default", e0.get("default", 0))))
             out.append("PDOMapping=%d\n\n" % (1 if e0.get("pdo") else 0))
         elif kind == "ARRAY":
+            emit_note(e0)
             out.append("[%04X]\n" % idx)
-            out.append("ParameterName=%s\n" % e0["name"])
+            out.append("ParameterName=%s\n" % object_name_of(subs))
             out.append("ObjectType=0x8\nSubNumber=0x%02X\n\n" % (int(e0["count"]) + 1))
             out.append("[%04Xsub0]\n" % idx)
             out.append("ParameterName=Number of entries\nObjectType=0x7\nDataType=0x0005\n")
@@ -439,21 +465,24 @@ def emit_eds(od, groups):
                 out.append("ParameterName=%s\n" % e0["name"])
                 out.append("ObjectType=0x7\nDataType=%s\n" % TYPE_INFO[e0["type"]][2])
                 out.append("AccessType=%s\n" % ACCESS_EDS[e0.get("access", "ro")])
-                out.append("DefaultValue=%s\n" % eds_value(e0, e0.get("default", 0)))
+                out.append("DefaultValue=%s\n" % eds_value(
+                    e0, e0.get("eds_default", e0.get("default", 0))))
                 out.append("PDOMapping=%d\n\n" % (1 if e0.get("pdo") else 0))
         else:
             out.append("[%04X]\n" % idx)
-            out.append("ParameterName=%s\n" % e0["name"])
+            out.append("ParameterName=%s\n" % object_name_of(subs))
             out.append("ObjectType=0x9\nSubNumber=0x%02X\n\n" % (max_sub(subs) + 1))
             out.append("[%04Xsub0]\n" % idx)
             out.append("ParameterName=Highest sub-index supported\nObjectType=0x7\nDataType=0x0005\n")
             out.append("AccessType=ro\nDefaultValue=%d\nPDOMapping=0\n\n" % sub0_value(idx, subs))
             for e in subs:
+                emit_note(e)
                 out.append("[%04Xsub%X]\n" % (idx, int(e["sub"])))
                 out.append("ParameterName=%s\n" % e["name"])
                 out.append("ObjectType=0x7\nDataType=%s\n" % TYPE_INFO[e["type"]][2])
                 out.append("AccessType=%s\n" % ACCESS_EDS[e.get("access", "ro")])
-                out.append("DefaultValue=%s\n" % eds_value(e, e.get("default", 0)))
+                out.append("DefaultValue=%s\n" % eds_value(
+                    e, e.get("eds_default", e.get("default", 0))))
                 out.append("PDOMapping=%d\n\n" % (1 if e.get("pdo") else 0))
     return "".join(out)
 
@@ -476,15 +505,23 @@ RMC_ALIASES = {
     (0x2000, 1): "config.ppairs",
     (0x2000, 2): "config.kt",
     (0x2000, 3): "config.r_phase",
-    (0x2000, 4): "config.l_d",
+    (0x2000, 4): "config.l_q",
     (0x2000, 5): "system.prefs_loaded",
     (0x2000, 6): "system.prefs_sequence",
     (0x2000, 7): "config.pre_calibrated",
     (0x2000, 8): "config.gr",
     (0x2000, 9): "config.i_max",
-    (0x2008, 1): "config.vel_gain",
-    (0x2008, 2): "config.vel_integrator_gain",
-    (0x2008, 3): "config.pos_gain",
+    (0x2001, 1): "config.e_zero",
+    (0x2001, 2): "config.m_zero",
+    (0x2001, 3): "config.phase_order",
+    (0x2008, 1): "config.i_bw",
+    (0x2008, 2): "telemetry.current_k_d",
+    (0x2008, 3): "telemetry.current_k_q",
+    (0x2008, 4): "telemetry.current_ki_d",
+    (0x2008, 5): "telemetry.current_ki_q",
+    (0x2008, 6): "config.vel_gain",
+    (0x2008, 7): "config.vel_integrator_gain",
+    (0x2008, 8): "config.pos_gain",
     (0x200A, 1): "config.fet_temp_lo",
     (0x200A, 2): "config.fet_temp_hi",
     (0x200A, 3): "config.mot_temp_lo",
@@ -540,7 +577,7 @@ RMC_DERIVED = [
 
 # 这些对象写进 flash（backup/restore 用）；其余 OD 对象不进备份。
 RMC_PERSIST = {
-    "config.vel_gain", "config.vel_integrator_gain", "config.pos_gain",
+    "config.i_bw", "config.vel_gain", "config.vel_integrator_gain", "config.pos_gain",
 }
 
 RMC_ACTIONS = [

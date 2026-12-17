@@ -27,9 +27,17 @@ class FakeCanopenBus(object):
             (0x2000, 4): struct.pack("<f", 2.1e-5),
             (0x2000, 8): struct.pack("<f", 9.0),
             (0x2000, 9): struct.pack("<f", 12.0),
-            (0x2008, 1): struct.pack("<f", 12.5),
-            (0x2008, 2): struct.pack("<f", 50.0),
-            (0x2008, 3): struct.pack("<f", 20.0),
+            (0x2001, 1): struct.pack("<i", -123),
+            (0x2001, 2): struct.pack("<i", 456),
+            (0x2001, 3): struct.pack("<i", 1),
+            (0x2008, 1): struct.pack("<f", 2000.0),
+            (0x2008, 2): struct.pack("<f", 0.23),
+            (0x2008, 3): struct.pack("<f", 0.29),
+            (0x2008, 4): struct.pack("<f", 0.11),
+            (0x2008, 5): struct.pack("<f", 0.12),
+            (0x2008, 6): struct.pack("<f", 12.5),
+            (0x2008, 7): struct.pack("<f", 50.0),
+            (0x2008, 8): struct.pack("<f", 20.0),
             (0x200B, 1): struct.pack("<h", 250),      # 25.0 °C
             (0x200B, 2): struct.pack("<h", 240),
             (0x200B, 3): struct.pack("<h", 12),       # 1.2 A
@@ -198,7 +206,14 @@ def test_canopen_tree_aliases_and_sdo():
     assert dev.read("config.ppairs") == pytest.approx(11.0)
     assert dev.read("config.gr") == pytest.approx(9.0)
     assert dev.read("config.i_max") == pytest.approx(12.0)
+    assert dev.read("config.i_bw") == pytest.approx(2000.0)
+    assert dev.read("config.l_q") == pytest.approx(2.1e-5)
+    assert dev.read("config.e_zero") == -123
+    assert dev.read("config.m_zero") == 456
+    assert dev.read("config.phase_order") == 1
     assert dev.read("config.vel_gain") == pytest.approx(12.5)
+    assert dev.read("config.pos_gain") == pytest.approx(20.0)
+    assert dev.read("telemetry.current_k_d") == pytest.approx(0.23)
     assert dev.read("od.x2000.gear_ratio") == pytest.approx(9.0)
     assert dev.read("telemetry.position") == pytest.approx(6.283185307179586, rel=1e-6)
     assert dev.read("telemetry.v_bus") == pytest.approx(24.0)
@@ -207,8 +222,11 @@ def test_canopen_tree_aliases_and_sdo():
 
     assert dev.write("config.vel_gain", 20.0) == pytest.approx(20.0)
     assert dev.write("config.pos_gain", 30.0) == pytest.approx(30.0)
+    assert struct.unpack("<f", bus.values[(0x2008, 6)])[0] == pytest.approx(20.0)
+    assert struct.unpack("<f", bus.values[(0x2008, 8)])[0] == pytest.approx(30.0)
     persist = {ep["name"] for ep in dev.persist_endpoints()}
-    assert {"config.vel_gain", "config.vel_integrator_gain", "config.pos_gain"} <= persist
+    assert {"config.i_bw", "config.vel_gain", "config.vel_integrator_gain",
+            "config.pos_gain"} <= persist
 
     dev.call("action.save")
     assert bus.actions[-1] == "save"

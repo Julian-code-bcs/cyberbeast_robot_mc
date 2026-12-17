@@ -3,7 +3,7 @@ FileName=robot_mc.eds
 FileVersion=1
 FileRevision=1
 EDSVersion=4.0
-Description=CANopen CiA 301/402 device profile for the robot_mc FOC drive
+Description=robot_mc FOC drive, CiA 301/402. Fixed units: 0x608F = position units per output-shaft rev (CANOPEN_POS_UNITS, default 65536), 0x6091 = 1:1 read-only. Factor group 0x6093/6094/6095/6096/6097 is not supported.
 CreationTime=12:00PM
 CreationDate=12-08-2026
 CreatedBy=gen_canopen_od.py
@@ -79,70 +79,71 @@ Dummy0007=1
 
 [ManufacturerObjects]
 1=0x2000
-2=0x2008
-3=0x200A
-4=0x200B
-5=0x200C
-6=0x200E
-7=0x200F
-8=0x2010
-9=0x2011
-10=0x2012
-11=0x603F
-12=0x6040
-13=0x6041
-14=0x605A
-15=0x605B
-16=0x605C
-17=0x605D
-18=0x605E
-19=0x6060
-20=0x6061
-21=0x6062
-22=0x6064
-23=0x6065
-24=0x6066
-25=0x6067
-26=0x6068
-27=0x606B
-28=0x606C
-29=0x606D
-30=0x606E
-31=0x6071
-32=0x6072
-33=0x6073
-34=0x6074
-35=0x6075
-36=0x6076
-37=0x6077
-38=0x6078
-39=0x6079
-40=0x607A
-41=0x607C
-42=0x607D
-43=0x607E
-44=0x607F
-45=0x6080
-46=0x6081
-47=0x6083
-48=0x6084
-49=0x6085
-50=0x6086
-51=0x6087
-52=0x608F
-53=0x6091
-54=0x6098
-55=0x6099
-56=0x609A
-57=0x60B0
-58=0x60B1
-59=0x60B2
-60=0x60C2
-61=0x60C5
-62=0x60C6
-63=0x60F4
-64=0x60FF
-65=0x6502
+2=0x2001
+3=0x2008
+4=0x200A
+5=0x200B
+6=0x200C
+7=0x200E
+8=0x200F
+9=0x2010
+10=0x2011
+11=0x2012
+12=0x603F
+13=0x6040
+14=0x6041
+15=0x605A
+16=0x605B
+17=0x605C
+18=0x605D
+19=0x605E
+20=0x6060
+21=0x6061
+22=0x6062
+23=0x6064
+24=0x6065
+25=0x6066
+26=0x6067
+27=0x6068
+28=0x606B
+29=0x606C
+30=0x606D
+31=0x606E
+32=0x6071
+33=0x6072
+34=0x6073
+35=0x6074
+36=0x6075
+37=0x6076
+38=0x6077
+39=0x6078
+40=0x6079
+41=0x607A
+42=0x607C
+43=0x607D
+44=0x607E
+45=0x607F
+46=0x6080
+47=0x6081
+48=0x6083
+49=0x6084
+50=0x6085
+51=0x6086
+52=0x6087
+53=0x608F
+54=0x6091
+55=0x6098
+56=0x6099
+57=0x609A
+58=0x60B0
+59=0x60B1
+60=0x60B2
+61=0x60C2
+62=0x60C5
+63=0x60C6
+64=0x60F4
+65=0x60FF
+66=0x6502
 
 [ProfileObjects]
 1=0x603F
@@ -501,7 +502,7 @@ ParameterName=cob_id_emcy
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=128
+DefaultValue=$NODEID+0x80
 PDOMapping=0
 
 [1017]
@@ -583,7 +584,7 @@ ParameterName=cob_id_client_to_server
 ObjectType=0x7
 DataType=0x0007
 AccessType=ro
-DefaultValue=1536
+DefaultValue=$NODEID+0x600
 PDOMapping=0
 
 [1200sub2]
@@ -591,7 +592,7 @@ ParameterName=cob_id_server_to_client
 ObjectType=0x7
 DataType=0x0007
 AccessType=ro
-DefaultValue=1408
+DefaultValue=$NODEID+0x580
 PDOMapping=0
 
 [1400]
@@ -612,7 +613,7 @@ ParameterName=cob_id_used_by_rpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=512
+DefaultValue=$NODEID+0x200
 PDOMapping=0
 
 [1400sub2]
@@ -649,7 +650,7 @@ ParameterName=cob_id_used_by_rpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=768
+DefaultValue=$NODEID+0x300
 PDOMapping=0
 
 [1401sub2]
@@ -686,7 +687,7 @@ ParameterName=cob_id_used_by_rpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=1024
+DefaultValue=$NODEID+0x400
 PDOMapping=0
 
 [1402sub2]
@@ -723,7 +724,7 @@ ParameterName=cob_id_used_by_rpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=1280
+DefaultValue=$NODEID+0x500
 PDOMapping=0
 
 [1403sub2]
@@ -1068,7 +1069,7 @@ ParameterName=cob_id_used_by_tpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=384
+DefaultValue=$NODEID+0x180
 PDOMapping=0
 
 [1800sub2]
@@ -1121,7 +1122,7 @@ ParameterName=cob_id_used_by_tpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=640
+DefaultValue=$NODEID+0x280
 PDOMapping=0
 
 [1801sub2]
@@ -1174,7 +1175,7 @@ ParameterName=cob_id_used_by_tpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=896
+DefaultValue=$NODEID+0x380
 PDOMapping=0
 
 [1802sub2]
@@ -1227,7 +1228,7 @@ ParameterName=cob_id_used_by_tpdo
 ObjectType=0x7
 DataType=0x0007
 AccessType=rw
-DefaultValue=2147484800
+DefaultValue=$NODEID+0x80000480
 PDOMapping=0
 
 [1803sub2]
@@ -1607,6 +1608,7 @@ AccessType=ro
 DefaultValue=0
 PDOMapping=0
 
+; Phase inductance reported as the q-axis inductance L_Q. L_D is not exposed by this object.
 [2000sub4]
 ParameterName=phase_inductance
 ObjectType=0x7
@@ -1655,12 +1657,12 @@ AccessType=ro
 DefaultValue=0
 PDOMapping=0
 
-[2008]
-ParameterName=velocity_loop_kp
+[2001]
+ParameterName=encoder_calibration
 ObjectType=0x9
 SubNumber=0x04
 
-[2008sub0]
+[2001sub0]
 ParameterName=Highest sub-index supported
 ObjectType=0x7
 DataType=0x0005
@@ -1668,7 +1670,92 @@ AccessType=ro
 DefaultValue=3
 PDOMapping=0
 
+; Electrical zero (encoder count) measured by calibration.
+[2001sub1]
+ParameterName=e_zero
+ObjectType=0x7
+DataType=0x0004
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+; Mechanical zero (encoder count).
+[2001sub2]
+ParameterName=m_zero
+ObjectType=0x7
+DataType=0x0004
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+; Calibrated phase order (0 = normal, 1 = swapped).
+[2001sub3]
+ParameterName=phase_order
+ObjectType=0x7
+DataType=0x0004
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[2008]
+ParameterName=control_loop_gains
+ObjectType=0x9
+SubNumber=0x09
+
+[2008sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
+DefaultValue=8
+PDOMapping=0
+
+; Current loop bandwidth (Hz), clamped to 100..4000 on SDO write; k/ki are then derived from the calibrated R/L.
 [2008sub1]
+ParameterName=current_loop_bw
+ObjectType=0x7
+DataType=0x0008
+AccessType=rw
+DefaultValue=2000
+PDOMapping=0
+
+; Read-only d-axis current loop P gain (command V/A), derived from current_loop_bw and L_D.
+[2008sub2]
+ParameterName=current_loop_k_d
+ObjectType=0x7
+DataType=0x0008
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+; Read-only q-axis current loop P gain (command V/A), derived from current_loop_bw and L_Q.
+[2008sub3]
+ParameterName=current_loop_k_q
+ObjectType=0x7
+DataType=0x0008
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+; Read-only d-axis current loop integral zero (per control period), 1-exp(-R_PHASE*DT/L_D).
+[2008sub4]
+ParameterName=current_loop_ki_d
+ObjectType=0x7
+DataType=0x0008
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+; Read-only q-axis current loop integral zero (per control period), 1-exp(-R_PHASE*DT/L_Q).
+[2008sub5]
+ParameterName=current_loop_ki_q
+ObjectType=0x7
+DataType=0x0008
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[2008sub6]
 ParameterName=velocity_loop_kp
 ObjectType=0x7
 DataType=0x0008
@@ -1676,7 +1763,7 @@ AccessType=rw
 DefaultValue=0
 PDOMapping=0
 
-[2008sub2]
+[2008sub7]
 ParameterName=velocity_loop_ki
 ObjectType=0x7
 DataType=0x0008
@@ -1684,7 +1771,7 @@ AccessType=rw
 DefaultValue=0
 PDOMapping=0
 
-[2008sub3]
+[2008sub8]
 ParameterName=position_loop_kp
 ObjectType=0x7
 DataType=0x0008
@@ -2380,6 +2467,7 @@ AccessType=ro
 DefaultValue=2
 PDOMapping=0
 
+; User units, not physical encoder counts: position units per output-shaft revolution, initialized from CANOPEN_POS_UNITS (default 65536) at CANopen startup.
 [608Fsub1]
 ParameterName=encoder_increments
 ObjectType=0x7
@@ -2388,6 +2476,7 @@ AccessType=ro
 DefaultValue=65536
 PDOMapping=0
 
+; Fixed 1: the position unit is defined per output-shaft revolution.
 [608Fsub2]
 ParameterName=motor_revolutions
 ObjectType=0x7
@@ -2409,19 +2498,21 @@ AccessType=ro
 DefaultValue=2
 PDOMapping=0
 
+; Fixed 1:1 read-only; the gear ratio is folded into the position unit and is reported at 0x2000:08.
 [6091sub1]
 ParameterName=gear_motor_revolutions
 ObjectType=0x7
 DataType=0x0007
-AccessType=rw
+AccessType=ro
 DefaultValue=1
 PDOMapping=0
 
+; Fixed 1:1 read-only; not used for scaling.
 [6091sub2]
 ParameterName=gear_shaft_revolutions
 ObjectType=0x7
 DataType=0x0007
-AccessType=rw
+AccessType=ro
 DefaultValue=1
 PDOMapping=0
 

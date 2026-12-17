@@ -4,6 +4,7 @@
   "name": "robot_mc",
   "vendor_name": "CyberBeast",
   "product_name": "robot_mc FOC servo drive",
+  "description": "robot_mc FOC drive, CiA 301/402. Fixed units: 0x608F = position units per output-shaft rev (CANOPEN_POS_UNITS, default 65536), 0x6091 = 1:1 read-only. Factor group 0x6093/6094/6095/6096/6097 is not supported.",
   "vendor_id": 0,
   "product_code": 473,
   "revision": 1
@@ -156,7 +157,8 @@
    "name": "cob_id_emcy",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000080"
+   "default": "0x00000080",
+   "eds_default": "$NODEID+0x80"
   },
   {
    "index": 4119,
@@ -212,7 +214,8 @@
    "name": "cob_id_client_to_server",
    "type": "uint32",
    "access": "ro",
-   "default": "0x00000600"
+   "default": "0x00000600",
+   "eds_default": "$NODEID+0x600"
   },
   {
    "index": 4608,
@@ -220,7 +223,8 @@
    "name": "cob_id_server_to_client",
    "type": "uint32",
    "access": "ro",
-   "default": "0x00000580"
+   "default": "0x00000580",
+   "eds_default": "$NODEID+0x580"
   },
   {
    "index": 5120,
@@ -228,7 +232,8 @@
    "name": "cob_id_used_by_rpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000200"
+   "default": "0x00000200",
+   "eds_default": "$NODEID+0x200"
   },
   {
    "index": 5120,
@@ -252,7 +257,8 @@
    "name": "cob_id_used_by_rpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000300"
+   "default": "0x00000300",
+   "eds_default": "$NODEID+0x300"
   },
   {
    "index": 5121,
@@ -276,7 +282,8 @@
    "name": "cob_id_used_by_rpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000400"
+   "default": "0x00000400",
+   "eds_default": "$NODEID+0x400"
   },
   {
    "index": 5122,
@@ -300,7 +307,8 @@
    "name": "cob_id_used_by_rpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000500"
+   "default": "0x00000500",
+   "eds_default": "$NODEID+0x500"
   },
   {
    "index": 5123,
@@ -580,7 +588,8 @@
    "name": "cob_id_used_by_tpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000180"
+   "default": "0x00000180",
+   "eds_default": "$NODEID+0x180"
   },
   {
    "index": 6144,
@@ -620,7 +629,8 @@
    "name": "cob_id_used_by_tpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000280"
+   "default": "0x00000280",
+   "eds_default": "$NODEID+0x280"
   },
   {
    "index": 6145,
@@ -660,7 +670,8 @@
    "name": "cob_id_used_by_tpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x00000380"
+   "default": "0x00000380",
+   "eds_default": "$NODEID+0x380"
   },
   {
    "index": 6146,
@@ -700,7 +711,8 @@
    "name": "cob_id_used_by_tpdo",
    "type": "uint32",
    "access": "rw",
-   "default": "0x80000480"
+   "default": "0x80000480",
+   "eds_default": "$NODEID+0x80000480"
   },
   {
    "index": 6147,
@@ -1020,7 +1032,8 @@
    "name": "phase_inductance",
    "type": "real32",
    "access": "ro",
-   "ref": "L_D"
+   "ref": "L_Q",
+   "note": "Phase inductance reported as the q-axis inductance L_Q. L_D is not exposed by this object."
   },
   {
    "index": 8192,
@@ -1063,8 +1076,86 @@
    "ref": "I_MAX"
   },
   {
+   "index": 8193,
+   "sub": 1,
+   "name": "e_zero",
+   "object_name": "encoder_calibration",
+   "type": "int32",
+   "access": "ro",
+   "ref": "E_ZERO",
+   "default": "0",
+   "note": "Electrical zero (encoder count) measured by calibration."
+  },
+  {
+   "index": 8193,
+   "sub": 2,
+   "name": "m_zero",
+   "type": "int32",
+   "access": "ro",
+   "ref": "M_ZERO",
+   "default": "0",
+   "note": "Mechanical zero (encoder count)."
+  },
+  {
+   "index": 8193,
+   "sub": 3,
+   "name": "phase_order",
+   "type": "int32",
+   "access": "ro",
+   "ref": "PHASE_ORDER",
+   "default": "0",
+   "note": "Calibrated phase order (0 = normal, 1 = swapped)."
+  },
+  {
    "index": 8200,
    "sub": 1,
+   "name": "current_loop_bw",
+   "object_name": "control_loop_gains",
+   "type": "real32",
+   "access": "rw",
+   "ref": "I_BW",
+   "default": "2000",
+   "note": "Current loop bandwidth (Hz), clamped to 100..4000 on SDO write; k/ki are then derived from the calibrated R/L."
+  },
+  {
+   "index": 8200,
+   "sub": 2,
+   "name": "current_loop_k_d",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only d-axis current loop P gain (command V/A), derived from current_loop_bw and L_D."
+  },
+  {
+   "index": 8200,
+   "sub": 3,
+   "name": "current_loop_k_q",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only q-axis current loop P gain (command V/A), derived from current_loop_bw and L_Q."
+  },
+  {
+   "index": 8200,
+   "sub": 4,
+   "name": "current_loop_ki_d",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only d-axis current loop integral zero (per control period), 1-exp(-R_PHASE*DT/L_D)."
+  },
+  {
+   "index": 8200,
+   "sub": 5,
+   "name": "current_loop_ki_q",
+   "type": "real32",
+   "access": "ro",
+   "default": "0",
+   "note": "Read-only q-axis current loop integral zero (per control period), 1-exp(-R_PHASE*DT/L_Q)."
+  },
+  {
+   "index": 8200,
+   "sub": 6,
    "name": "velocity_loop_kp",
    "type": "real32",
    "access": "rw",
@@ -1072,7 +1163,7 @@
   },
   {
    "index": 8200,
-   "sub": 2,
+   "sub": 7,
    "name": "velocity_loop_ki",
    "type": "real32",
    "access": "rw",
@@ -1080,7 +1171,7 @@
   },
   {
    "index": 8200,
-   "sub": 3,
+   "sub": 8,
    "name": "position_loop_kp",
    "type": "real32",
    "access": "rw",
@@ -1676,7 +1767,8 @@
    "name": "encoder_increments",
    "type": "uint32",
    "access": "ro",
-   "default": "65536"
+   "default": "65536",
+   "note": "User units, not physical encoder counts: position units per output-shaft revolution, initialized from CANOPEN_POS_UNITS (default 65536) at CANopen startup."
   },
   {
    "index": 24719,
@@ -1684,23 +1776,26 @@
    "name": "motor_revolutions",
    "type": "uint32",
    "access": "ro",
-   "default": "1"
+   "default": "1",
+   "note": "Fixed 1: the position unit is defined per output-shaft revolution."
   },
   {
    "index": 24721,
    "sub": 1,
    "name": "gear_motor_revolutions",
    "type": "uint32",
-   "access": "rw",
-   "default": "1"
+   "access": "ro",
+   "default": "1",
+   "note": "Fixed 1:1 read-only; the gear ratio is folded into the position unit and is reported at 0x2000:08."
   },
   {
    "index": 24721,
    "sub": 2,
    "name": "gear_shaft_revolutions",
    "type": "uint32",
-   "access": "rw",
-   "default": "1"
+   "access": "ro",
+   "default": "1",
+   "note": "Fixed 1:1 read-only; not used for scaling."
   },
   {
    "index": 24728,

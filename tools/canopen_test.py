@@ -33,6 +33,7 @@
 """
 
 import argparse
+import os
 import re
 import struct
 import sys
@@ -463,8 +464,8 @@ class FakeSlave(threading.Thread):
             (0x607F, 0): ("u32", 655360, "rw"),
             (0x608F, 1): ("u32", 65536, "ro"),
             (0x608F, 2): ("u32", 1, "ro"),
-            (0x6091, 1): ("u32", 1, "rw"),
-            (0x6091, 2): ("u32", 1, "rw"),
+            (0x6091, 1): ("u32", 1, "ro"),
+            (0x6091, 2): ("u32", 1, "ro"),
             (0x60FF, 0): ("i32", 0, "rw"),
             (0x6502, 0): ("u32", 0x00000385, "ro"),
         }
@@ -1022,6 +1023,7 @@ _ODCHECK_SKIP = {
     0x6062, 0x6064, 0x606B, 0x606C, 0x6074, 0x6077, 0x6078, 0x6079, 0x60F4,
     0x603F,   # 当前错误码
     0x2000,   # 系统信息（固件版本/序列号）
+    0x2001,   # 编码器标定诊断（随标定结果变化）
     0x200A,   # 保护阈值（ro，但反映已保存的参数）
     0x200B,   # 温度/母线
     0x200C,   # ISR 预算
@@ -1034,16 +1036,23 @@ _ODCHECK_SKIP = {
 # 单值对象里按设计每块板/每次运行不同的子索引
 _ODCHECK_SKIP_SUB = {
     (0x1018, 4),   # identity 序列号（芯片 UID）
+    (0x2008, 2),   # 电流环派生增益（只读，随 i_bw/标定变化）
+    (0x2008, 3),
+    (0x2008, 4),
+    (0x2008, 5),
 }
 
 
-def _is_node_relative(idx, sub):
-    """COB-ID 类条目：EDS 里存的是"节点无关基址"，设备会加上节点号。"""
-    if idx == 0x1200:                      # :1 server 0x600+node, :2 client 0x580+node
-        return sub in (1, 2)
-    if sub != 1:
-        return False
-    return (0x1400 <= idx <= 0x140F) or (0x1800 <= idx <= 0x180F)
+_NODEID_EXPR = re.compile(r"^\$NODEID(?:\s*\+\s*(0x[0-9A-Fa-f]+|\d+))?$")
+
+
+def _eds_int(dv, node_id):
+    """解析整数形式的 EDS DefaultValue，支持节点相关的 $NODEID[+0x...]。"""
+    m = _NODEID_EXPR.match(dv.strip())
+    if m:
+        base = int(m.group(1), 0) if m.group(1) else 0
+        return node_id + base
+    return int(dv, 0)
 
 
 def _parse_eds(path):
@@ -1117,17 +1126,14 @@ def cmd_odcheck(args):
                 exp = dv
             else:
                 try:
-                    exp = int(dv, 0)
+                    exp = _eds_int(dv, node.node)
                 except ValueError:
                     # real32 的 "1.1.4"、真/假、前导零十进制等 int(x, 0) 解不出来的写法。
                     # 以前算"一致"，会让 EDS 与固件不符的对象静默过门禁。
                     unparsed += 1
                     diffs.append((idx, sub, dv, "%r（EDS 默认值无法解析为整数）" % (got,)))
                     continue
-                if _is_node_relative(idx, sub):
-                    same = ((got & 0xFF80) == (exp & 0xFF80))
-                else:
-                    same = (got == exp)
+                same = (got == exp)
             if same:
                 ok += 1
             else:
@@ -1319,6 +1325,34 @@ def check_wire_format():
           == b"\x37\x02\x08\x44\x33\x22\x11")
 
 
+_EDS_COBID_NODEID = {
+    (0x1014, 0): "$NODEID+0x80",
+    (0x1200, 1): "$NODEID+0x600",
+    (0x1200, 2): "$NODEID+0x580",
+    (0x1400, 1): "$NODEID+0x200",
+    (0x1401, 1): "$NODEID+0x300",
+    (0x1402, 1): "$NODEID+0x400",
+    (0x1403, 1): "$NODEID+0x500",
+    (0x1800, 1): "$NODEID+0x180",
+    (0x1801, 1): "$NODEID+0x280",
+    (0x1802, 1): "$NODEID+0x380",
+    (0x1803, 1): "$NODEID+0x80000480",
+}
+
+
+def check_eds_nodeid():
+    """EDS 里的节点相关 COB-ID 必须用 $NODEID 表达式（主站组态会加节点号）。"""
+    print("[EDS COB-ID]")
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "..", "canopen", "robot_mc.eds"))
+    ents = _parse_eds(path)
+    for (idx, sub), want in sorted(_EDS_COBID_NODEID.items()):
+        got = ents.get((idx, sub), {}).get("DefaultValue")
+        check("0x%04X:%02d = %s" % (idx, sub, want), got == want, str(got))
+    check("$NODEID+0x200 解析为节点相关 COB-ID",
+          _eds_int("$NODEID+0x200", 5) == 0x205)
+
+
 def run_selftest():
     channel = "canopen_selftest"
     master_bus = can.Bus(interface="virtual", channel=channel)
@@ -1338,6 +1372,12 @@ def run_selftest():
               node.read_u32(0x6502) & 0x385 == 0x385, "0x%04X" % node.read_u32(0x6502))
         check("0x608F = 65536/1", node.read_u32(0x608F, 1) == 65536)
         check("0x6091 = 1:1", (node.read_u32(0x6091, 1), node.read_u32(0x6091, 2)) == (1, 1))
+        try:
+            node.write_u32(0x6091, 1, 1)
+            check("0x6091 只读拒绝写", False)
+        except SdoAbort as e:
+            check("0x6091 只读拒绝写 0x06010002", e.code == 0x06010002,
+                  "0x%08X" % e.code)
         node.write_u32(0x6076, 5000)
         check("SDO 下载 + 读回", node.read_u32(0x6076) == 5000)
         try:
@@ -1440,6 +1480,7 @@ def cmd_selftest(args):
     if can is None:
         raise SystemExit("需要 python-can：pip install python-can")
     check_wire_format()
+    check_eds_nodeid()
     run_selftest()
     print("\n%d 通过 / %d 失败" % (CHECKS["pass"], CHECKS["fail"]))
     return 0 if CHECKS["fail"] == 0 else 1

@@ -2808,9 +2808,29 @@ torque_frame/current_frame` 复用同一套限幅/状态更新，两套协议不
   每个周期发 RPDO + SYNC，
   TPDO1 `0x180+node` / TPDO2 `0x280+node` 取状态。**主站改默认映射时要同步改
   `canopen.py` 的 COB-ID/布局。**
+- **EDS 的 COB-ID 用 `$NODEID+...` 表达式**：OD/`OD_RAM` 里仍存节点无关基址
+  （如 `0x1400:01 = 0x200`，CANopenNode 初始化时自己加节点号），但 EDS 的
+  `DefaultValue` 写 `$NODEID+0x200`（`od.json` 的 `eds_default` 字段）；
+  RPDO/TPDO、`0x1200` SDO、`0x1014` EMCY 都按这个规则。这样主站按 EDS 组态时
+  得到的是该节点的实际 COB-ID，而不是把基址当成真实值。
 - 新增的厂商对象：`0x2000:05 prefs_loaded`、`:06 prefs_sequence`、`:07
   pre_calibrated`、`:08 gear_ratio`、`:09 max_phase_current`。它们让 rmc 在
   CANopen 下也能核对恢复出厂状态、按 GR 换算输出轴单位、默认取 `I_MAX`。
+  `0x2000:04 phase_inductance` 是 q 轴电感 `L_Q`（不是 `L_D`；`L_D` 不在 OD 里）。
+- **编码器标定诊断 `0x2001`**（`encoder_calibration`，只读，`ref`）：`:01 e_zero`、
+  `:02 m_zero`、`:03 phase_order`，分别镜像 `E_ZERO` / `M_ZERO` / `PHASE_ORDER`。
+  它们和 `pre_calibrated` 一样随标定结果变化，不要放进 `odcheck` 的默认值比对。
+- **电流环/外环参数 `0x2008`**（`control_loop_gains`）：`:01 current_loop_bw`
+  （rw，`config.i_bw`；SDO 写按 endpoint 同样钳到 100..4000 Hz 并立即重算电流环）、
+  `:02/:03/:04/:05` 只读派生量 `current_loop_k_d/k_q/ki_d/ki_q`（`canopen_app.c`
+  注册 0x2008 扩展回调，从 `controller` 读，避免把固件结构体暴露给 `OD.c` 的
+  host 构建）、`:06/:07/:08` 仍是原来的速度环 P/I、位置环 P。
+- **固定单位，不支持 CiA 402 factor group**：`0x608F` 报的是
+  `CANOPEN_POS_UNITS`（每输出轴转的用户单位数，默认 65536），不是物理编码器计数；
+  `0x6091` 固定 1:1 且只读（齿轮比折进单位，真实 GR 在 `0x2000:08`）。
+  位置/速度/加速度都按这一套用户单位换算，`0x6093/0x6094/0x6095/0x6096/0x6097`
+  没有实现（SDO 访问得到对象不存在的 abort）。EDS 的 `[FileInfo] Description`
+  和 `0x608F`/`0x6091` 附近的 `;` 注释也写明了这一点。
 - 标定：`0x2011:00` 写 `"CALI"`（`0x494C4143`）进标定，`0x2012:01` 读状态
   （0 未标定 / 1 标定中 / 2 已标定 / 3 失败），`:02/:03/:04` 是三段完成标志。
   CANopen 下没有串口菜单，**这是唯一的标定入口**：

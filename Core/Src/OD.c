@@ -203,8 +203,15 @@ OD_RAM_t OD_RAM = {
     .x2000_pole_pairs = {
         .highestSub_indexSupported = 9,
     },
-    .x2008_velocity_loop_kp = {
+    .x2001_e_zero = {
         .highestSub_indexSupported = 3,
+    },
+    .x2008_current_loop_bw = {
+        .highestSub_indexSupported = 8,
+        .current_loop_k_d = 0,
+        .current_loop_k_q = 0,
+        .current_loop_ki_d = 0,
+        .current_loop_ki_q = 0,
     },
     .x200A_fet_temp_lo = {
         .highestSub_indexSupported = 6,
@@ -351,7 +358,8 @@ typedef struct {
     OD_obj_record_t o_1A02_object1[9];
     OD_obj_record_t o_1A03_object1[9];
     OD_obj_record_t o_2000_pole_pairs[10];
-    OD_obj_record_t o_2008_velocity_loop_kp[4];
+    OD_obj_record_t o_2001_e_zero[4];
+    OD_obj_record_t o_2008_current_loop_bw[9];
     OD_obj_record_t o_200A_fet_temp_lo[7];
     OD_obj_record_t o_200B_mos_temperature[5];
     OD_obj_record_t o_200C_isr_total_max[9];
@@ -1327,7 +1335,7 @@ static CO_PROGMEM ODObjs_t ODObjs = {
             .dataLength = 4
         },
         {
-            .dataOrig = &( L_D ),
+            .dataOrig = &( L_Q ),
             .subIndex = 4,
             .attribute = ODA_SDO_R | ODA_MB,
             .dataLength = 4
@@ -1363,28 +1371,84 @@ static CO_PROGMEM ODObjs_t ODObjs = {
             .dataLength = 4
         },
     },
-    .o_2008_velocity_loop_kp = {
+    .o_2001_e_zero = {
         {
-            .dataOrig = &OD_RAM.x2008_velocity_loop_kp.highestSub_indexSupported,
+            .dataOrig = &OD_RAM.x2001_e_zero.highestSub_indexSupported,
             .subIndex = 0,
             .attribute = ODA_SDO_R,
             .dataLength = 1
         },
         {
-            .dataOrig = &( VEL_GAIN ),
+            .dataOrig = &( E_ZERO ),
+            .subIndex = 1,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( M_ZERO ),
+            .subIndex = 2,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( PHASE_ORDER ),
+            .subIndex = 3,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+    },
+    .o_2008_current_loop_bw = {
+        {
+            .dataOrig = &OD_RAM.x2008_current_loop_bw.highestSub_indexSupported,
+            .subIndex = 0,
+            .attribute = ODA_SDO_R,
+            .dataLength = 1
+        },
+        {
+            .dataOrig = &( I_BW ),
             .subIndex = 1,
             .attribute = ODA_SDO_RW | ODA_MB,
             .dataLength = 4
         },
         {
-            .dataOrig = &( VEL_INTEGRATOR_GAIN ),
+            .dataOrig = &OD_RAM.x2008_current_loop_bw.current_loop_k_d,
             .subIndex = 2,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &OD_RAM.x2008_current_loop_bw.current_loop_k_q,
+            .subIndex = 3,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &OD_RAM.x2008_current_loop_bw.current_loop_ki_d,
+            .subIndex = 4,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &OD_RAM.x2008_current_loop_bw.current_loop_ki_q,
+            .subIndex = 5,
+            .attribute = ODA_SDO_R | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( VEL_GAIN ),
+            .subIndex = 6,
+            .attribute = ODA_SDO_RW | ODA_MB,
+            .dataLength = 4
+        },
+        {
+            .dataOrig = &( VEL_INTEGRATOR_GAIN ),
+            .subIndex = 7,
             .attribute = ODA_SDO_RW | ODA_MB,
             .dataLength = 4
         },
         {
             .dataOrig = &( POS_GAIN ),
-            .subIndex = 3,
+            .subIndex = 8,
             .attribute = ODA_SDO_RW | ODA_MB,
             .dataLength = 4
         },
@@ -1871,13 +1935,13 @@ static CO_PROGMEM ODObjs_t ODObjs = {
         {
             .dataOrig = &OD_RAM.x6091_gear_motor_revolutions.gear_motor_revolutions,
             .subIndex = 1,
-            .attribute = ODA_SDO_RW | ODA_MB,
+            .attribute = ODA_SDO_R | ODA_MB,
             .dataLength = 4
         },
         {
             .dataOrig = &OD_RAM.x6091_gear_motor_revolutions.gear_shaft_revolutions,
             .subIndex = 2,
-            .attribute = ODA_SDO_RW | ODA_MB,
+            .attribute = ODA_SDO_R | ODA_MB,
             .dataLength = 4
         },
     },
@@ -2010,7 +2074,8 @@ static OD_ATTR_OD OD_entry_t ODList[] = {
     {0x1A02, 0x09, ODT_REC, &ODObjs.o_1A02_object1, NULL},
     {0x1A03, 0x09, ODT_REC, &ODObjs.o_1A03_object1, NULL},
     {0x2000, 0x0A, ODT_REC, &ODObjs.o_2000_pole_pairs, NULL},
-    {0x2008, 0x04, ODT_REC, &ODObjs.o_2008_velocity_loop_kp, NULL},
+    {0x2001, 0x04, ODT_REC, &ODObjs.o_2001_e_zero, NULL},
+    {0x2008, 0x09, ODT_REC, &ODObjs.o_2008_current_loop_bw, NULL},
     {0x200A, 0x07, ODT_REC, &ODObjs.o_200A_fet_temp_lo, NULL},
     {0x200B, 0x05, ODT_REC, &ODObjs.o_200B_mos_temperature, NULL},
     {0x200C, 0x09, ODT_REC, &ODObjs.o_200C_isr_total_max, NULL},

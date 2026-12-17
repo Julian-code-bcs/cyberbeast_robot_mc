@@ -257,10 +257,19 @@ rmc --protocol canopen --can-id 5 call action.save
   可写；`action.motor_mode/idle_mode/zero/reset_config/erase_config/reboot`
   都有对应帧。
 - CANopen 的 `od.x<index>.<name>` 暴露整个对象字典；常用对象有别名
-  （`config.vel_gain` / `config.pos_gain` / `config.i_max` / `config.gr` /
-  `telemetry.position` / `cia402.controlword` / `timing.total_max` …）。
+  （`config.i_bw` / `config.vel_gain` / `config.pos_gain` / `config.i_max` /
+  `config.gr` / `config.l_q` / `telemetry.position` / `telemetry.current_k_d` /
+  `cia402.controlword` / `timing.total_max` …）。
   写 `0x1010:01="save"` 等价 `action.save`；`0x1011:01="load"` / `0x2010:00="ERAS"`
   就是恢复出厂。
+- **单位固定，不支持 CiA 402 factor group**：位置/速度/加速度的用户单位是
+  `config.canopen_pos_units`（每输出轴转多少个用户单位，默认 65536）。
+  `0x608F` 报的就是这个值（不是物理编码器计数），`0x6091` 固定 1:1 且只读；
+  `0x6093/0x6094/0x6095/0x6096/0x6097` 未实现，主站不要尝试写这些对象。
+- 电流环/外环参数在 `0x2008`：`:01 config.i_bw`（rw，100..4000 Hz），
+  `:02..:05` 是只读的 `telemetry.current_k_d/k_q/ki_d/ki_q`，
+  `:06..:08` 是速度环 P/I 和位置环 P。编码器标定结果只读：
+  `0x2001:01..:03` = `config.e_zero / config.m_zero / config.phase_order`。
 - **CANopen 下的标定**（客户出货板没有串口菜单，这是唯一入口）：
 
   ```bash

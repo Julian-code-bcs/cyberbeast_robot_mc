@@ -27,6 +27,7 @@
 /* Backing store for the configuration macros referenced by the generated OD
  * (canopen/od.json "ref" entries).  The firmware defines these in main.c. */
 float __float_reg[128];
+int __int_reg[256];
 /* Backing store for the macros referenced by the generated OD that only exist
  * in firmware modules the host test does not build (timing.c). */
 volatile IsrTiming isr_timing;
@@ -215,6 +216,20 @@ static const tx_capture_t *find_tx(uint16_t id)
     return NULL;
 }
 
+static int32_t rsp_i32(const tx_capture_t *r)
+{
+    uint32_t v = (uint32_t)r->data[4] | ((uint32_t)r->data[5] << 8)
+               | ((uint32_t)r->data[6] << 16) | ((uint32_t)r->data[7] << 24);
+    return (int32_t)v;
+}
+
+static float rsp_f32(const tx_capture_t *r)
+{
+    float v;
+    memcpy(&v, &r->data[4], sizeof(v));
+    return v;
+}
+
 static void run_co(CO_t *co, uint32_t dt_us)
 {
     (void)CO_process(co, false, dt_us, NULL);
@@ -347,6 +362,103 @@ int main(void)
     run_co(co, 1000u);
     rsp = find_tx((uint16_t)(0x580u + node));
     check(rsp != NULL && rsp->data[0] == 0x80u, "0x2012:09 -> SDO abort");
+
+    /* 6c) encoder calibration diagnostics (0x2001, read-only refs) */
+    __int_reg[5] = 1234; /* E_ZERO */
+    __int_reg[4] = 5678; /* M_ZERO */
+    __int_reg[0] = 1;    /* PHASE_ORDER */
+    tx_count = 0;
+    const uint8_t up_ez[] = {0x40u, 0x01u, 0x20u, 0x01u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_ez, sizeof(up_ez));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x43u, "SDO upload 0x2001:01");
+    check(rsp != NULL && rsp_i32(rsp) == 1234, "0x2001:01 reads E_ZERO");
+    tx_count = 0;
+    const uint8_t up_mz[] = {0x40u, 0x01u, 0x20u, 0x02u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_mz, sizeof(up_mz));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp_i32(rsp) == 5678, "0x2001:02 reads M_ZERO");
+    tx_count = 0;
+    const uint8_t up_po[] = {0x40u, 0x01u, 0x20u, 0x03u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_po, sizeof(up_po));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp_i32(rsp) == 1, "0x2001:03 reads PHASE_ORDER");
+
+    /* 6d) 0x2000:04 is the q-axis inductance, not L_D */
+    __float_reg[11] = 1.0e-5f; /* L_D */
+    __float_reg[12] = 2.0e-5f; /* L_Q */
+    tx_count = 0;
+    const uint8_t up_l[] = {0x40u, 0x00u, 0x20u, 0x04u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_l, sizeof(up_l));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp_f32(rsp) == 2.0e-5f, "0x2000:04 reads L_Q");
+
+    /* 6e) 0x2008 layout: current loop first, outer-loop gains after */
+    __float_reg[2] = 2000.0f;  /* I_BW */
+    __float_reg[25] = 20.0f;   /* POS_GAIN */
+    __float_reg[26] = 12.5f;   /* VEL_GAIN */
+    tx_count = 0;
+    const uint8_t up_bw[] = {0x40u, 0x08u, 0x20u, 0x01u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_bw, sizeof(up_bw));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp_f32(rsp) == 2000.0f, "0x2008:01 is current_loop_bw");
+    tx_count = 0;
+    const uint8_t up_vg[] = {0x40u, 0x08u, 0x20u, 0x06u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_vg, sizeof(up_vg));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp_f32(rsp) == 12.5f, "0x2008:06 is velocity_loop_kp");
+    tx_count = 0;
+    const uint8_t up_pg[] = {0x40u, 0x08u, 0x20u, 0x08u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_pg, sizeof(up_pg));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp_f32(rsp) == 20.0f, "0x2008:08 is position_loop_kp");
+    /* derived current-loop gains are read-only */
+    tx_count = 0;
+    const uint8_t wr_kd[] = {0x23u, 0x08u, 0x20u, 0x02u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), wr_kd, sizeof(wr_kd));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x80u, "0x2008:02 write aborts");
+    if (rsp != NULL && rsp->data[0] == 0x80u) {
+        check(rsp_i32(rsp) == 0x06010002, "0x2008:02 abort is read-only");
+    }
+    /* 0x2008:01 is writable */
+    tx_count = 0;
+    uint8_t wr_bw[8] = {0x23u, 0x08u, 0x20u, 0x01u, 0u, 0u, 0u, 0u};
+    float bw_new = 1500.0f;
+    memcpy(&wr_bw[4], &bw_new, sizeof(bw_new));
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), wr_bw, sizeof(wr_bw));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x60u, "0x2008:01 SDO download ack");
+    check(__float_reg[2] == bw_new, "0x2008:01 write reaches I_BW");
+
+    /* 6f) 0x6091 is read-only; factor group 0x6093 is not implemented */
+    tx_count = 0;
+    const uint8_t wr_gear[] = {0x23u, 0x91u, 0x60u, 0x01u, 0x01u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), wr_gear, sizeof(wr_gear));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x80u, "0x6091:01 write aborts");
+    if (rsp != NULL && rsp->data[0] == 0x80u) {
+        check(rsp_i32(rsp) == 0x06010002, "0x6091:01 abort is read-only");
+    }
+    tx_count = 0;
+    const uint8_t up_pf[] = {0x40u, 0x93u, 0x60u, 0x00u, 0u, 0u, 0u, 0u};
+    feed_frame(co->CANmodule, (uint16_t)(0x600u + node), up_pf, sizeof(up_pf));
+    run_co(co, 1000u);
+    rsp = find_tx((uint16_t)(0x580u + node));
+    check(rsp != NULL && rsp->data[0] == 0x80u, "0x6093 does not exist");
+    if (rsp != NULL && rsp->data[0] == 0x80u) {
+        check(rsp_i32(rsp) == 0x06020000, "0x6093 abort is no-object");
+    }
 
 
     /* 7) default RPDO1 mapping: controlword (16) + modes of operation (8) +

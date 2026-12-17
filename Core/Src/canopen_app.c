@@ -18,6 +18,7 @@
 
 #include "canopen_app.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -110,6 +111,59 @@ static ODR_t od_write_calibrate(OD_stream_t *stream, const void *buf, OD_size_t 
     return ret;
 }
 
+/* 0x2008 exposes the current loop together with the outer-loop gains.  The
+ * derived current-loop gains live in `controller` (not in OD_RAM), so serve
+ * them from here.  Writing the bandwidth clamps it like the endpoint setter
+ * and retunes immediately; k/ki are read-only according to the OD access. */
+static ODR_t od_read_loop_gains(OD_stream_t *stream, void *buf, OD_size_t count,
+                                OD_size_t *countRead)
+{
+    float v;
+
+    switch (stream->subIndex) {
+    case 2u: v = controller.k_d; break;
+    case 3u: v = controller.k_q; break;
+    case 4u: v = controller.ki_d; break;
+    case 5u: v = controller.ki_q; break;
+    default:
+        return OD_readOriginal(stream, buf, count, countRead);
+    }
+    if (count < sizeof(v)) {
+        return ODR_TYPE_MISMATCH;
+    }
+    memcpy(buf, &v, sizeof(v));
+    *countRead = sizeof(v);
+    return ODR_OK;
+}
+
+static ODR_t od_write_loop_gains(OD_stream_t *stream, const void *buf, OD_size_t count,
+                                 OD_size_t *countWritten)
+{
+    if (stream->subIndex == 1u) {
+        float v;
+
+        if (count != sizeof(v)) {
+            return ODR_TYPE_MISMATCH;
+        }
+        memcpy(&v, buf, sizeof(v));
+        if (!isfinite(v)) {
+            return ODR_INVALID_VALUE;
+        }
+        if (v < 100.0f) { v = 100.0f; }
+        if (v > 4000.0f) { v = 4000.0f; }
+        I_BW = v;
+        current_loop_retune(&controller);
+        *countWritten = sizeof(v);
+        return ODR_OK;
+    }
+    if ((stream->subIndex >= 2u) && (stream->subIndex <= 5u)) {
+        return ODR_UNSUPP_ACCESS;
+    }
+    return OD_writeOriginal(stream, buf, count, countWritten);
+}
+
+static OD_extension_t od_ext_loop_gains;
+
 void canopen_app_init(void)
 {
     /* Identity: the chip UID's low 32 bits keep 0x1018 stable across reboots. */
@@ -162,4 +216,9 @@ void canopen_app_init(void)
     OD_ext_H2011.read = OD_readOriginal;
     OD_ext_H2011.write = od_write_calibrate;
     (void)OD_extension_init(OD_ENTRY_H2011, &OD_ext_H2011);
+
+    od_ext_loop_gains.object = NULL;
+    od_ext_loop_gains.read = od_read_loop_gains;
+    od_ext_loop_gains.write = od_write_loop_gains;
+    (void)OD_extension_init(OD_ENTRY_H2008, &od_ext_loop_gains);
 }

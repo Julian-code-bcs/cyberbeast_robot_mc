@@ -659,6 +659,8 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   不占 RAM、不需要 glue）、`"io": true`（应用回调，生成 `OD_ext_Hxxxx`，由
   `canopen_app.c` 用 `OD_extension_init()` 注册）。**`io` 条目读/写全部走回调**，
   想保留原行为要在回调里调 `OD_readOriginal`/`OD_writeOriginal`。
+  生成器还支持 `object_name`（覆盖 EDS 对象级 ParameterName）和 `note`
+  （生成 EDS 的 `;` 注释，用来写清单位/factor-group 限制）。
 - **默认 PDO**（`od.json` 里已配好，主站不改映射即可跑）：
   RPDO1 = 控制字+模式+**目标位置**（CSP）、RPDO2 = 控制字+模式+**目标速度**（CSV）、
   RPDO3 = 控制字+模式+**目标转矩**（CST）、RPDO4 = 控制字+模式（自定义主站用），
@@ -676,13 +678,22 @@ CYBERBEAST (`can_cyberbeast.c`) gotchas verified on the bench:
   `rmc --protocol canopen` 用 SDO expedited + segmented 读写整张 OD；常用对象
   有 `config.*`/`telemetry.*`/`cia402.*`/`timing.*` 别名。
   `0x2000:05/06/07` = `prefs_loaded`/`prefs_sequence`/`pre_calibrated`，
-  `:08 gear_ratio`、`:09 max_phase_current`（rmc 的输出轴单位换算与默认电流）；
+  `:08 gear_ratio`、`:09 max_phase_current`，`:04 phase_inductance` 是 **L_Q**
+  （不是 L_D，L_D 没有 OD 对象）；`0x2001:01/02/03` = `e_zero`/`m_zero`/
+  `phase_order`（只读标定诊断）；`0x2008` = `:01 i_bw`（rw）、`:02..05`
+  只读 `current_loop_k_d/k_q/ki_d/ki_q`、`:06..08` 速度环 P/I 和位置环 P。
+  0x2008 的派生增益由 `canopen_app.c` 注册的扩展回调从 `controller` 读出；
+  写 `i_bw` 按 endpoint 同样的 100..4000 Hz 钳位并立即 `current_loop_retune()`。
   `telemetry.calibration_state` / `cal_done_*` 是 `0x2012` 的别名。
   改默认 PDO 映射要同步改 `tools/rmc/rmc/canopen.py` 的 COB-ID/布局。
 - **单位**：`config.canopen_pos_units`（默认 65536）是**每输出轴转**的用户单位数，
-  `0x608F` 直接报它、`0x6091` 报 1:1（齿轮比折进单位定义，避免 65536/GR 的小数）；
+  `0x608F` 直接报它（是用户单位，**不是**物理编码器计数）、`0x6091` 固定报
+  1:1 且**只读**（齿轮比折进单位定义，避免 65536/GR 的小数）；
   转矩类对象（`0x6071/72/74/77`）是 `config.canopen_rated_torque`（0 = 跟随
-  `TORQUE_FS`）的**千分比**。改这些参数只影响 CANopen 的换算，不动控制律。
+  `TORQUE_FS`）的**千分比**。**不支持 CiA 402 factor group**：
+  `0x6093/0x6094/0x6095/0x6096/0x6097` 都没有实现，单位固定；EDS 的
+  `[FileInfo] Description` 和对象旁的 `;` 注释也写明了。改这些参数只影响
+  CANopen 的换算，不动控制律。
 - **持久化**：不用 `CO_storage`；`0x1010:01` 写 `0x65766173`("save") → `state.save_pending`，
   `0x1011:01` 写 `0x64616F6C`("load") → `state.reset_config_pending`（与
   `action.reset_config` 同义，会重启），两者都在 `canopen_app.c` 的回调里，flash 仍由
