@@ -295,11 +295,16 @@ Same shape as upstream, with these N32 names:
   （方法见 `docs/DEV.md` 的"死区补偿"），标定路径（`commutate_open_loop()`）刻意不补。
 - **输入整形**（`config.input_mode`，编号同 ODrive 的 `InputMode`）只整形喂给控制环的
   设定值，**不选控制环**（那是 `command.mode`）：0 忽略/1 直通/**2 VEL_RAMP（默认）**/
-  3 POS_FILTER/5 TRAP_TRAJ/6 TORQUE_RAMP/9 MIT；4/7/8 不支持，按直通。
-  - 3/5 是**轨迹发生器**（位置环频率上产出 `(pos, vel)`），轨迹速度**取代**帧间
+  3 POS_FILTER/5 TRAP_TRAJ/6 TORQUE_RAMP/9 MIT/10 S_CURVE；4/7/8 不支持，按直通。
+  - 3/5/10 是**轨迹发生器**（位置环频率上产出 `(pos, vel)`），轨迹速度**取代**帧间
     前馈 `pos_ff`（叠加会过冲）；它们自己就平滑，**不再叠加** `accel_limit` 的斜率。
   - `ml_trap_*` 是 ODrive `trapTraj.cpp` 的逐行移植；`ml_posf_*` 是 ODrive
     `INPUT_MODE_POS_FILTER` 的二阶跟踪（ki=2·bw、kp=ki²/4，kp·dt≤0.5 自动压增益）。
+  - `ml_scurve_*` 是加加速度受限的 S 曲线位置规划（10）：与 5 共用
+    `trap_vel_limit`/`trap_accel_limit`/`trap_decel_limit`，另用
+    `config.trap_jerk_limit`（默认 1000 rad/s³，0 = 用默认值）。静止起步是
+    标准加速—匀速—减速七段；剩余距离不足制动距离或速度反向时先停再反转；
+    改目标时先按 J 把当前加速度降回 0（加速度连续）。CSP 可用 10。
   - **斜坡/轨迹有专用限值**（对齐 ODrive 的 `vel_ramp_rate` 与 `trap_traj.config.*`）：
     `config.vel_ramp_rate`（>0 时 VEL_RAMP 的加速与减速都用它）、
     `config.trap_vel_limit` / `trap_accel_limit` / `trap_decel_limit`。
@@ -308,8 +313,9 @@ Same shape as upstream, with these N32 names:
     负责回退）。
     ⚠ `trap_vel_limit` 只能收紧（与运行期限速取 min），不能放宽 —— 否则轨迹要求的
     速度位置环给不出，必然触发 `FAULT_POS`。
-  - `motion_seed()` / 模式变化时清 `pos_trap.planned` 与 `pos_filter.seeded`，
-    下一拍从**实测位置**起步；`zero_commands()` 置 `input_mode_prev = 0xFF` 强制重播种。
+  - `motion_seed()` / 模式变化时清 `pos_trap.planned` / `pos_scurve.planned` 与
+    `pos_filter.seeded`，下一拍从**实测位置**起步；`zero_commands()` 置
+    `input_mode_prev = 0xFF` 强制重播种。
   - `config.enable_vel_limit`（默认 true）关掉后 CSV/CSP 与 CYBERBEAST 帧解析都不再
     压到 `v_max`，`command.v_des` 端点也改成固定 ±200 rad/s（否则写不进去）；
     `config.enable_torque_vel_lim`（默认 false）在阻抗/力矩模式按
@@ -990,8 +996,8 @@ Zadig 装 WinUSB（CDC 不受影响）。
   （传快照会冻结目标，"转着改速度不生效"就是它）；函数读的是 ui 里 `committed` 的
   **已提交值**——输入框要回车/失焦（`change`）才提交，避免输入 100 时按 1→10→100 走一遍；
   监视页默认 50 Hz 采样。
-  ⚠ **控制模式与 `config.input_mode` 必须配套（硬约束）**（规则在 `js/core/motion.js` 的
-  `INPUT_MODE_RULES`/`pickInputMode()`）：CSP 只许 1/3/5（否则改 3）、CSV 只许 1/2
+   ⚠ **控制模式与 `config.input_mode` 必须配套（硬约束）**（规则在 `js/core/motion.js` 的
+   `INPUT_MODE_RULES`/`pickInputMode()`）：CSP 只许 1/3/5/10（否则改 3）、CSV 只许 1/2
   （否则改 2）、转矩/电流只许 1/6（否则改 6）。**写不进就从"模式"下拉回退**、不许切；
   下拉里不合法的项置灰；连上设备时也对齐一次。配错的表现是"目标给了但环不跟"。
   输入整形下拉在"模式"下方（`config.input_mode`）。

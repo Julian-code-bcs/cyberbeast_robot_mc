@@ -79,7 +79,7 @@ static uint8_t input_mode_now(const ControllerStruct *controller)
 {
 	int m = (controller->input_mode_override != INPUT_MODE_USE_CONFIG)
 	        ? (int)controller->input_mode_override : INPUT_MODE;
-	if ((m < 0) || (m > INPUT_MODE_MIT)) { return INPUT_MODE_PASSTHROUGH; }
+	if ((m < 0) || (m > INPUT_MODE_SCURVE)) { return INPUT_MODE_PASSTHROUGH; }
 	if ((m == INPUT_MODE_MIX_CHANNELS) || (m == INPUT_MODE_MIRROR)
 	    || (m == INPUT_MODE_TUNING)) {
 		return INPUT_MODE_PASSTHROUGH;
@@ -129,6 +129,7 @@ static void motion_seed(ControllerStruct *controller, const EncoderStruct *encod
 	controller->pos_filter.seeded = 0;
 	controller->pos_trap.planned = 0;
 	controller->pos_trap.t = 0.0f;
+	controller->pos_scurve.planned = 0;
 
 	/* 切到位置环时如果已经站在限位外：冻结位置参考（零速保持原地），
 	 * 不要去追那个可能很陈旧的 p_des —— 那会立刻拉出一大段误差，表现为
@@ -368,6 +369,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 		controller->pos_filter.seeded = 0;
 		controller->pos_trap.planned = 0;
 		controller->pos_trap.t = 0.0f;
+		controller->pos_scurve.planned = 0;
 		controller->input_mode_prev = in_mode;
 	}
 
@@ -431,6 +433,7 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 				    || !ml_pos_outside(p_meas, P_MIN, P_MAX)) {
 					holding = 0;
 					controller->pos_trap.planned = 0;		/* 恢复时从当前位置重新起步 */
+					controller->pos_scurve.planned = 0;
 					controller->pos_filter.seeded = 0;
 					/* 冻结期间帧间差分可能已经攒出一个很大的前馈，别带到恢复的第一拍 */
 					controller->pos_ff = 0.0f;
@@ -477,6 +480,22 @@ void motion_control(ControllerStruct *controller, EncoderStruct *encoder)
 					}
 					ml_posf_step(&controller->pos_filter, p_des, 0.0f, INPUT_BW, dt_p,
 					             &p_track, &v_ff);
+				} else if (in_mode == INPUT_MODE_SCURVE) {
+					/* 与 TRAP_TRAJ 共用 trap_* 限值，另加 config.trap_jerk_limit；
+					 * 第一次进入/改模式时从实测位置起步。 */
+					const float sc_v = ml_limit_or(controller->pp_vel_limit,
+					                               ml_trap_vel(TRAP_VEL_LIMIT, v_lim));
+					const float sc_a = ml_limit_or(controller->pp_accel_limit,
+					                               ml_limit_or(TRAP_ACCEL_LIMIT, ACCEL_LIMIT));
+					const float sc_d = ml_limit_or(controller->pp_decel_limit,
+					                               ml_limit_or(TRAP_DECEL_LIMIT, DECEL_LIMIT));
+					const float sc_j = ml_limit_or(TRAP_JERK_LIMIT,
+					                               ML_SCURVE_JERK_DEFAULT);
+					if (!controller->pos_scurve.planned) {
+						ml_scurve_reset(&controller->pos_scurve, p_meas, 0.0f);
+					}
+					(void)ml_scurve_step(&controller->pos_scurve, dt_p, p_des,
+					                     sc_v, sc_a, sc_d, sc_j, &p_track, &v_ff);
 				}
 
 				float pos_err = p_track - p_meas;

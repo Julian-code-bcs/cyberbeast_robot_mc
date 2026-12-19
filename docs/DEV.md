@@ -1371,18 +1371,50 @@ vel_integ = clamp(vel_integ, ±i_cmd_max);
 | 6 | TORQUE_RAMP | `t_ff` 按 `config.torque_ramp_rate`（N·m/s）限斜率 | 阻抗/MIT |
 | 7/8 | MIRROR / TUNING | 不支持 → 按 PASSTHROUGH | — |
 | 9 | MIT | 等同 PASSTHROUGH（阻抗律本来就是 MIT 语义） | 阻抗/MIT |
+| 10 | S_CURVE | 加加速度受限的 S 曲线位置规划（与 5 共用 `trap_vel/accel/decel_limit`，另用 `trap_jerk_limit`），速度作前馈 | CSP |
 
 实现要点：
 
-- 3/5 是**轨迹发生器**：在位置环频率上产生 `(pos_setpoint, vel_setpoint)`，位置环
+- 3/5/10 是**轨迹发生器**：在位置环频率上产生 `(pos_setpoint, vel_setpoint)`，位置环
   对它做 `pos_gain*误差 + pos_ff_gain*轨迹速度`。轨迹速度**取代**帧间差分前馈
-  （`pos_ff`），两者叠加会过冲 —— 所以这两个模式下 `pos_ff` 不参与。
+  （`pos_ff`），两者叠加会过冲 —— 所以这些轨迹模式下 `pos_ff` 不参与。
 - 轨迹模式自己就是平滑的，**不再叠加** `accel_limit` 的斜率限制；只有 VEL_RAMP 走。
 - 模式改变或进/出电机模式时，`motion_seed()` 把滤波/规划状态清掉，下一拍从
-  **实测位置**起步（`ml_posf_reset()` / `planned = 0`），不会从 0 跳过去。
+  **实测位置**起步（`ml_posf_reset()` / `pos_trap.planned = 0` /
+  `pos_scurve.planned = 0`），不会从 0 跳过去。
 - 纯数学在 `motion_law.h`（`ml_trap_*` / `ml_posf_*` / `ml_slew2`），
   `tools/test_motion_law.c` 覆盖：梯形/三角形规划、时长与终点精度、时间冻结、
   中途改目标不跳变、滤波收敛不过冲、带宽过大时自动压低增益。
+
+S 曲线（10）的纯数学也在 `motion_law.h`（`ml_scurve_*`）：速度变化拆成
+加加速度受限的段（jerk +J / 0 / -J），静止起步是标准的加速—匀速—减速七段；
+距离不够时峰值速度降低（三角 S 曲线）。起始速度同向时从当前速度续接；剩余
+距离小于制动距离或速度方向与目标相反时先按减速度限值停到 0 再从停点规划。
+中途改目标时若加速度非零，先插一段把加速度按 J 降回 0 的段（加速度连续，
+不靠位置/速度跳变）。加减速限值用 `trap_accel_limit` / `trap_decel_limit`
+（回退链同 TRAP_TRAJ），速度上限与 TRAP_TRAJ 一样只能收紧；
+`config.trap_jerk_limit` 默认 1000 rad/s³（0/非法 → 用默认值）。
+峰值速度求解器用忽略 jerk 的梯形解作初值、牛顿迭代最多 16 次（残差达标提前
+退出）并带区间保护；低 jerk + 起始速度接近根的情况也不会停在错误的峰值速度。
+运行时每拍从**当前段起点**解析求值位置/速度/加速度（不逐拍累加），段内已过
+时间用 double 累计：绝对位置 200~500 rad、低速长匀速也不会出现 float32 累加
+漂移（旧写法曾让 4.3 s 匀速段收尾 snap 跳 0.11 rad）。
+CANopen 的 CSP（`cia402.c`）仍按协议强制 `PASSTHROUGH`、由主站每拍给点，
+不受 `config.input_mode` 影响；S 曲线用于 CYBERBEAST 等走 `config.input_mode`
+的 CSP 路径。
+
+台架验证用 `tools/scurve_bench.py --channel COM7 --step 0.5 --vel 1 --accel 10
+--decel 10 --jerk 100`（会保存/恢复 `input_mode` + `trap_*` 配置，打印每段峰值
+速度/加速度、跟踪误差、超调和日志；`--timing` 顺便读 ISR 分段最大值）。
+2026-12-19 台架（输出轴）：0.2/0.5/1/2 rad 阶跃，vel 1~3、accel 10~50、
+jerk 100~1000，位置跟踪误差 ≤0.011 rad、超调 ≤0.008 rad、无故障；
+`telemetry.v_setpoint` 呈加速度连续的 S 形（有限差分加速度约峰值 40 rad/s²）；
+默认回退限值（`accel_limit` 200、jerk 1000）下 1 rad 阶跃峰值约 6.5 rad/s /
+80 rad/s²，跟踪误差仍约 0.01 rad。
+规划器只在目标变化时执行（一次两步阶跃的测试累计 3 次 plan），且 `ml_sc_*`
+规划函数标成 noinline（`ML_PLAN_FN`）避免把寄存器/代码体积带进每个 40 kHz
+中断；实测改目标那一拍 `seg_fsm_max` 约 5.5~6.0k cycles（TRAP 约 4.3k），
+与基线 CAN 段峰值同量级——不要把它重新内联回 `motion_control`。
 
 **TRAP_TRAJ 是 ODrive `trapTraj.cpp` 的逐行移植**：按"当前速度的最小制动距离"
 决定巡航方向 `s`，行程够就走梯形（加速/匀速/减速），不够就退化成三角形；

@@ -89,6 +89,7 @@ extern "C" {
 #define TRAP_VEL_LIMIT			__float_reg[48]									// TRAP_TRAJ 的巡航上限 rad/s（与运行期限速取较小值）
 #define TRAP_ACCEL_LIMIT		__float_reg[49]									// TRAP_TRAJ 的加速度 rad/s²
 #define TRAP_DECEL_LIMIT		__float_reg[50]									// TRAP_TRAJ 的减速度 rad/s²
+#define TRAP_JERK_LIMIT			__float_reg[77]									// S 曲线的加加速度上限 rad/s³（0 = 默认 1000）
 /* ---- 齿槽转矩补偿（anti-cogging，见 cogging.h）----
  * 表本身是 internal.cogging_lut（hidden blob，1024 × int16，一个转子机械周期）。
  * 标定用外环自己的增益（pos_gain / vel_gain / vel_integrator_gain），所以

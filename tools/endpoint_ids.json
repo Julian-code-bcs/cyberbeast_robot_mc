@@ -1,5 +1,5 @@
 {
-  "next_id": 324,
+  "next_id": 325,
   "map": {
     "config.i_bw": 1,
     "config.i_max": 2,
@@ -322,6 +322,7 @@
     "telemetry.can_ep_events": 320,
     "telemetry.can_tx_aborted": 321,
     "system.reset_cause_flags": 322,
-    "action.erase_config": 323
+    "action.erase_config": 323,
+    "config.trap_jerk_limit": 324
   }
 }

@@ -46,6 +46,7 @@
 #define INPUT_MODE_MIRROR		7	// 不支持
 #define INPUT_MODE_TUNING		8	// 不支持
 #define INPUT_MODE_MIT			9	// 等同 PASSTHROUGH（我们的阻抗律本来就是 MIT 语义）
+#define INPUT_MODE_SCURVE		10	// S 曲线位置规划（加加速度受限），见 motion_law.h
 /* controller.input_mode_override 的"不覆盖"值：用 config.input_mode */
 #define INPUT_MODE_USE_CONFIG	0xFF
 
@@ -154,6 +155,7 @@ typedef struct{
      * TORQUE_RAMP 在阻抗模式下给 t_ff 限斜率。切模式时由 motion_seed() 对齐。 */
     uint8_t input_mode_prev;                                // 上一拍的 INPUT_MODE_x（检测模式切换）
     ml_trap_t pos_trap;                                     // TRAP_TRAJ 规划器
+    ml_scurve_t pos_scurve;                                 // SCURVE 规划器
     ml_posf_t pos_filter;                                   // POS_FILTER 滤波状态
     float t_ff_slew;                                        // TORQUE_RAMP 斜坡后的 t_ff（N·m）
 

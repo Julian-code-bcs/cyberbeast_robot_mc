@@ -370,7 +370,8 @@ loop.stop(); master.stop()
 
 - `ServoLoop` 不管主线程卡多久都继续按最后一拍目标下发（等于 keepalive），
   所以固件的 `config.can_timeout` 不会在策略推理 200 ms 时卸力。
-- 目标之间按 `vel_limit` 线性插值；要梯形加减速就把 `config.input_mode` 设 5。
+- 目标之间按 `vel_limit` 线性插值；要梯形加减速就把 `config.input_mode` 设 5，
+  要加加速度受限的 S 曲线就设 10（配合 `config.trap_jerk_limit`）。
 - MIT 帧是 12 位定标（kp 分辨率 0.12 N·m/rad），纯位置场景用 CSP 更干净；
   CSP 帧的 `amps` 是**电机端电流限幅**，0 会被固件当真（等于没力矩），
   所以 `ServoLoop(i_max=...)` 必须给真实值。

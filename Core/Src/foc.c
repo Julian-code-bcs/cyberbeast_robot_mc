@@ -1121,6 +1121,7 @@ void zero_commands(ControllerStruct * controller){
 	controller->input_mode_prev = 0xFF;
 	controller->pos_trap.planned = 0;
 	controller->pos_trap.t = 0;
+	controller->pos_scurve.planned = 0;
 	controller->pos_filter.seeded = 0;
 	controller->t_ff_slew = 0;
 	/* 协议级覆盖（CANopen PP/PV）也回到"用用户配置" */

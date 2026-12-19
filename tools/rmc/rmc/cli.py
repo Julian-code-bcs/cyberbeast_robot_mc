@@ -237,7 +237,7 @@ def build_parser():
     p.add_argument("--kp", type=float, default=20.0, help="MIT 模式的位置增益")
     p.add_argument("--kd", type=float, default=1.0, help="MIT 模式的速度增益")
     p.add_argument("--input-mode", type=int, default=None,
-                   help="顺手写 config.input_mode（5=梯形规划，推荐）")
+                   help="顺手写 config.input_mode（5=梯形规划，10=S 曲线）")
     p.add_argument("--can-timeout", type=int, default=None,
                    help="顺手写 config.can_timeout（毫秒；建议 300~500）")
     p.add_argument("--save", action="store_true", help="配置写完后 action.save")
