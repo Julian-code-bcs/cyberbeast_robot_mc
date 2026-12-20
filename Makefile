@@ -190,7 +190,13 @@ canopen:
 canopen-check:
 	$(PYTHON) tools/gen_canopen_od.py --check
 
-check: endpoints-check canopen-check web-meta-check
+# 把 AGENTS.md 里原来只能靠人记住的约束（Makefile/Keil 源码同步、ISR 禁阻塞调用、
+# flash 归属、链接/散列地址、CANopen 配置与 vendor 文件校验、根指令预算）变成失败检查。
+contracts-check:
+	$(PYTHON) tools/repo_contracts.py
+	$(PYTHON) tools/test_repo_contracts.py
+
+check: endpoints-check canopen-check web-meta-check contracts-check
 
 ######################################
 # host tests
@@ -313,4 +319,4 @@ endif
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all clean flash flash-pyocd flash-openocd size endpoints endpoints-check canopen canopen-check check hosttest hosttest-py hosttest-rmc
+.PHONY: all clean flash flash-pyocd flash-openocd size endpoints endpoints-check canopen canopen-check contracts-check check hosttest hosttest-py hosttest-rmc hosttest-web

@@ -89,8 +89,8 @@ CAN OTA + 变砖恢复。界面只有「控制台」（运动 + 监视**并排**
 
 ```bash
 $ rmc
-rmc 0.5.0 — robot_mc endpoint tool (protocol 2)
-✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.0.6.2 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 261 endpoints | CRC 0x5A31
+rmc 0.5.2 — robot_mc endpoint tool (protocol 2)
+✓ 已连接 m0 | serial=0x0123456789ABCDEF | fw=1.1.4.1 | hw=4.2.89 | slcan COM3，1000000 bit/s（Classic） | 311 endpoints | CRC 0xE087
 m0.<TAB> 补全；输入 help() 查看用法，exit 退出。
 
 >>> m0.config.i_max
@@ -450,7 +450,7 @@ rmc --channel COM7 recover build/robot_mc.bin --wait 60
 - N32 OpenBootloader 在协议检测完成后再收到 SYNC（ID `0x128` + `0x7F`）会当成
   未知命令回 NACK；`rmc` 把这种 NACK 视为“bootloader 已在命令模式，继续”，所以
   `flash`/`recover`/`erase-config --bootloader` 的“先等 SYNC 再升级”不会因此失败
-  （0.5.3 修复）。
+  （0.5.2 修复）。
 - `rmc flash` 如果**连不上 App**（典型状态：上次升级失败后设备停在 bootloader，
   或已从坏镜像启动），会自动改按 bootloader 继续；失败时打印 `rmc recover` 提示。
 - **变砖恢复**（App 起不来、连不上，工具一直报 SYNC 超时）：`rmc recover <固件>`

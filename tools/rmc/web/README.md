@@ -179,7 +179,7 @@ node tools/rmc/web/tests/real_device_smoke.mjs COM7
 # RAW=1 环境变量可打印原始帧
 ```
 
-上面这台设备的期望输出：`310 个 endpoint，CRC 0x0F3A`、`fw 1.1.4.1`、`hw 4.2.89`、
+上面这台设备的期望输出：`311 个 endpoint，CRC 0xE087`、`fw 1.1.4.1`、`hw 4.2.89`、
 `config.i_max 12 → 写回 12`、`节点 1：20 帧，心跳 state=1`。
 
 单测写路径（打印收发帧，判断是帧格式还是 ACK 丢了）：
@@ -220,7 +220,7 @@ make check             # 校验它是否最新（改了 params.json 必须重新
 cd tools/rmc/web && node --test     # 或 make hosttest-web
 ```
 
-38 项，零依赖（Node 18+ 的 `node:test`）：
+零依赖（Node 18+ 的 `node:test`）：
 
 - `crc16` / 29-bit ID / SLCAN 行编解码 / 参数类型编解码（与 Python `rmc` 的固定向量比对）；
 - 描述符分片（正常 / 重复帧 / 丢帧重试 / CRC / **整块突发投递**）、`>4` 字节读写分段、写后读回；

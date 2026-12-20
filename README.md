@@ -18,7 +18,7 @@ make              # build/robot_mc.elf/.hex/.bin
 make DEBUG=1      # -Og -g3
 make size         # 段大小
 make check        # 生成的参数表/文档是否最新（提交前跑）
-make hosttest     # 主机单测（prefs_codec，不需要板子）
+make hosttest     # 主机单测（prefs/CAN/控制律/CANopen，不需要板子）
 make flash        # J-Link；可覆盖 JLINK_DEVICE/JLINK_IF/JLINK_SPEED
 make clean
 ```

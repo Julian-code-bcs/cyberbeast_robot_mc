@@ -267,7 +267,7 @@ rmc --protocol canopen --can-id 5 call action.save
   `0x608F` 报的就是这个值（不是物理编码器计数），`0x6091` 固定 1:1 且只读；
   `0x6093/0x6094/0x6095/0x6096/0x6097` 未实现，主站不要尝试写这些对象。
 - 电流环/外环参数在 `0x2008`：`:01 config.i_bw`（rw，100..4000 Hz），
-  `:02..:05` 是只读的 `telemetry.current_k_d/k_q/ki_d/ki_q`，
+  `:02..:05` 是只读的 `telemetry.current_k_d/current_k_q/current_ki_d/current_ki_q`，
   `:06..:08` 是速度环 P/I 和位置环 P。编码器标定结果只读：
   `0x2001:01..:03` = `config.e_zero / config.m_zero / config.phase_order`。
 - **EDS 版本**：当前 `1.0.0`，看 EDS 文件头 `[FileInfo]`（`FileVersion`/`FileRevision`
@@ -357,19 +357,19 @@ rmc monitor <name>... --rate 20
 ### 设备身份
 
 ```bash
-rmc get system.fw_version_major      # 2
-rmc get system.fw_version_minor      # 3
-rmc get system.fw_version_revision   # 0
-rmc get system.fw_version_unreleased # 0 = 正式版
-rmc get system.hw_version_major      # 1 (CBL89)
+rmc get system.fw_version_major      # 1
+rmc get system.fw_version_minor      # 1
+rmc get system.fw_version_revision   # 4
+rmc get system.fw_version_unreleased # 1 = 预发布 / 0 = 正式版
+rmc get system.hw_version_major      # 4 (CBL89)
 rmc get system.serial_number         # 十进制
 ```
 
 - 版本号只有**整数三元组**这一个来源：`fw_version_major.minor.revision`
-  （本版 `2.3.0`），`fw_version_unreleased` 为 1 表示这是带 `-dirty`/预发布后缀的
-  构建。启动横幅（`Firmware Version Number: 2.3.0`）报的也是同一组数。
+  （本版 `1.1.4`），`fw_version_unreleased` 为 1 表示这是带 `-dirty`/预发布后缀的
+  构建。启动横幅（`Firmware Version Number: 1.1.4`）报的也是同一组数。
 - 老协议的 CAN 版本变量（`CAN_VAR_VERSION`）仍然是 float32，编码为
-  `major + 0.01×minor`（本版 `2.3.0` → `2.03`，读作 "V2.03"；minor 可以 0–99）。
+  `major + 0.01×minor`（本版 `1.1.4` → `1.01`，读作 "V1.01"；minor 可以 0–99）。
   修订号不进 float，所以 **LEGACY 下没有 revision/unreleased**：`rmc` 会显示
   `1.1.x`（不会伪造成 `1.1.0`）；需要完整版本时用 CYBERBEAST/CANopen 读
   `system.fw_version_revision` / `unreleased`，或走 `--usb` endpoint。因为协议里
@@ -589,17 +589,17 @@ rmc --interface slcan --channel COM3 factory-reset --yes
 | `config.pos_error_fault` | rad | 0 | 跟随误差故障阈值，0 = 关 |
 | `config.pll_bandwidth` | rad/s | 3000 | 编码器速度 PLL 的带宽。**外环已经不再用它**（现在是自适应窗口最小二乘测速），只影响齿槽标定的内环，一般不用动 |
 | `config.vel_est_noise` | — | 0.004 | 遥测/测量测速的相对噪声目标（0.004 = 0.4%）。越小越平滑、滞后越大 |
-| `config.vel_ctrl_noise` | — | 0.05 | **速度环反馈**测速的相对噪声目标（5%）。窗口更短、滞后更小；调小会让低速环路更慢 |
+| `config.vel_ctrl_noise` | — | 0.02 | **速度环反馈**测速的相对噪声目标（2%）。窗口更短、滞后更小；调小会让低速环路更慢 |
 | `config.vel_sched_en` | — | true | 按测速滞后自动降低速度环增益（保证相位余量）。关闭只用于台架 A/B |
-| `config.fric_coulomb` | A | 0.10 | 库仑摩擦前馈：按 `v_setpoint` 方向叠加的电机端电流。取空载突破电流（`action.measure_inertia` 的 `telemetry.inertia_break_current`）。**0 = 关**；过大（>实际摩擦）会造成新的低速极限环 |
-| `config.fric_viscous` | A/(rad/s) | 0.010 | 粘滞摩擦前馈：`(i_q(高速) − i_q(近零速)) / 速度差` |
-| `config.fric_eps` | rad/s | 0.004 | 库仑项在 ±eps 内线性过渡，避免速度过零时电流跳变 |
+| `config.fric_coulomb` | A | 0.0 | 库仑摩擦前馈：按 `v_setpoint` 方向叠加的电机端电流。取空载突破电流（`action.measure_inertia` 的 `telemetry.inertia_break_current`）。**0 = 关**；过大（>实际摩擦）会造成新的低速极限环 |
+| `config.fric_viscous` | A/(rad/s) | 0.0 | 粘滞摩擦前馈：`(i_q(高速) − i_q(近零速)) / 速度差` |
+| `config.fric_eps` | rad/s | 0.02 | 库仑项在 ±eps 内线性过渡，避免速度过零时电流跳变 |
 | `config.dither_amp` | A | 0.10 | 低速 dither 幅值（q 轴正弦）：压 0.1~1 RPM 的 stick-slip。**0 = 关**。太大反而变差 |
 | `config.dither_freq` | Hz | 300 | dither 频率；机械上被惯量滤掉，太高会引入噪声/铁损 |
 | `config.dither_v_max` | rad/s | 0.5 | 只在速度设定值低于该值（且非 0）时注入；静止时不抖 |
-| `config.inertia` | kg·m² | 0.00096 | 输出端惯量，由 `action.measure_inertia` 测得（只写 RAM）。**默认值只是本台架的实测值**，换电机/换关节必须重测 |
+| `config.inertia` | kg·m² | 0.000996 | 输出端惯量，由 `action.measure_inertia` 测得（只写 RAM）。**默认值只是本台架的实测值**，换电机/换关节必须重测 |
 | `config.omega_c` | rad/s | 450 | `action.tune_gains` 的目标穿越频率（越大越激进，300–600 起试） |
-| `config.tune_margin` | × | 1.5 | `action.tune_gains` 对速度环的放大系数：摩擦/齿隙大的关节要调大；1 = 纯公式（只适合纯惯性负载）。本台架 GR 9 + 电流环按标定 R/L 推导后实测 1.5（1.7 起超调 >25%，2.2 失稳） |
+| `config.tune_margin` | × | 0.94 | `action.tune_gains` 对速度环的放大系数：摩擦/齿隙大的关节要调大；1 = 纯公式（只适合纯惯性负载）。默认 0.94 来自本台架 GR 9 + 电流环按标定 R/L 推导后的整定 |
 
 ```bash
 rmc set config.pos_gain 20
@@ -805,7 +805,7 @@ rmc set config.trap_jerk_limit 200   # rad/s³：越小加减速越柔
   rmc get config.inertia
   rmc call action.save      # 确认可用后再保存
   ```
-  然后 `vel_gain = inertia·ω_c/(KT·GR)`、`pos_gain ≈ ω_c/5`（`ω_c` 300–600 rad/s 起步，
+  然后 `vel_gain = inertia·ω_c/(KT·GR)`、`pos_gain ≈ ω_c/30`（`ω_c` 300–600 rad/s 起步，
   见 [DEV.md](DEV.md) 的“惯量标定与增益推荐值”）。
 - **自动算增益**：`action.tune_gains` 用上面的惯量一步算出三个外环增益并**直接写进
   RAM**（不自动保存）：
@@ -835,9 +835,9 @@ rmc set config.trap_jerk_limit 200   # rad/s³：越小加减速越柔
 | `config.vbus_ov_trip` | 67 V | 母线**过压**硬故障：超过即锁 `FAULT_OV`、关栅。任何状态都检查（门极关着也可能被外部推高） |
 | `config.vbus_uv_trip` | 0 = 关 | 母线**欠压**故障：只在门极使能时判定，约 10 ms 去抖。0 表示关闭；只有 USB 供电时不会误跳 |
 | `config.i_dc_max` | 0 = 关 | 母线电流**软限幅**。硬件没有直流分流器，固件按 `P = 1.5·V_PER_CMD·(v_d·i_d+v_q·i_q)` 估算母线电流并回压电流指令。**只限流不报错**，别当保护用 |
-| `config.torque_lim` | 0 = 关 | **输出端**转矩上限（N·m，与 `command.t_ff`/`telemetry.torque` 同量纲）。0 = 不限 |
-| `config.fet_temp_en` / `_lo` / `_hi` | 关 / 75 / 95 °C | MOS 温度保护：`lo` 开始线性降流、到 `hi` 电流上限降到 0、超过 `hi+5 °C` 锁 `FAULT_FET_OT` |
-| `config.mot_temp_en` / `_lo` / `_hi` | 关 / 75 / 95 °C | 电机温度保护，同上（`FAULT_MOT_OT`） |
+| `config.torque_lim` | 3.0 | **输出端**转矩上限（N·m，与 `command.t_ff`/`telemetry.torque` 同量纲）。0 = 不限 |
+| `config.fet_temp_en` / `_lo` / `_hi` | 开 / 75 / 95 °C | MOS 温度保护：`lo` 开始线性降流、到 `hi` 电流上限降到 0、超过 `hi+5 °C` 锁 `FAULT_FET_OT` |
+| `config.mot_temp_en` / `_lo` / `_hi` | 开 / 75 / 95 °C | 电机温度保护，同上（`FAULT_MOT_OT`） |
 | `config.stall_enable` | 0 = 关 | **堵转/卡死保护**（CSP/CSV）：有运动指令、电流接近上限、但转速不跟随，连续 `stall_time_ms` 后锁 `FAULT_STALL`。默认关 |
 | `config.stall_impedance_en` | 0 = 关 | 把堵转保护扩展到**带速度指令**的阻抗帧（MIT 的 `v_des≠0`；`v_des=0` 的重力保持不判）。⚠ TORQUE/CURRENT 帧不带运动指令，覆盖不到 |
 | `config.stall_time_ms` / `_v_min` / `_err_frac` / `_err_min` / `_i_frac` | 250 / 0.3 / 0.5 / 0.15 / 0.85 | 堵转判据的去抖时间与门限；调参见开发者手册“堵转 / 卡死保护”一节 |
@@ -855,9 +855,10 @@ rmc set config.trap_jerk_limit 200   # rad/s³：越小加减速越柔
 温度全程可读（即使保护关着）：`telemetry.mos_temp` / `telemetry.mot_temp`
 （`telemetry.temperature` 是 MOS 温度的别名）。
 
-> ⚠ **NTC 换算是照搬 ODrive 板的系数**。第一次上台架请用室温核对这两个读数：
-> 明显偏离（例如 25 °C 读到 60 °C 或负值）说明 CBL89 的分压网络不同，需要改
-> `foc.c` 里的多项式系数，**在校正前不要打开 `fet_temp_en` / `mot_temp_en`**。
+> ⚠ **NTC 换算是照搬 ODrive 板的系数，出厂默认已开启温度保护**。第一次上台架请用
+> 室温核对这两个读数：明显偏离（例如 25 °C 读到 60 °C 或负值）说明 CBL89 的分压
+> 网络不同，需要改 `foc.c` 里的多项式系数；**先临时关闭 `fet_temp_en` / `mot_temp_en`
+> 再校正，校正后再打开**。
 
 新增故障位：`4 = FAULT_UV`（欠压）、`32 = FAULT_FET_OT`（MOS 过温）、
 `64 = FAULT_MOT_OT`（电机过温）、`128 = FAULT_STALL`（堵转/卡死）、
@@ -1056,7 +1057,7 @@ dev.call("action.save")                   # 门极关闭（回到菜单）时才
 
 - `config.cogging_method`（默认 1）：1 = 匀速扫描（推荐，约 20 s）；
   0 = 逐点停住（约 10 分钟，受静摩擦影响、精度差，**不推荐**）；
-- `config.cogging_sweep_ms`（默认 8000）：扫描法一个转子圈走多少毫秒。台架实测
+- `config.cogging_sweep_ms`（默认 12000）：扫描法一个转子圈走多少毫秒。台架实测
   太快会让两遍差异变大（2000 ms 时 0.24 A，信号只有 0.05 A）；4000 以下不建议；
 - `config.cogging_gain`（默认 1.0）：补偿缩放。不确定时先用 0.7~0.9；
 - `config.cogging_max`（默认 1.0 A）：前馈钳位，用来兜住一张错的表（0 = 不补偿）；
@@ -1128,8 +1129,8 @@ print(dev.read("telemetry.torque"))         # 已按 kt_eff 计算
   反而变小）。转矩限幅 `config.torque_lim` 仍是输出端 N·m，不受影响。
 - 速度环/位置环增益**不用重调**：`i_q_des` 到转矩仍然是严格的 `KT·GR`
   （保转矩拆解），同一套 `pos_gain`/`vel_gain`/`vel_integrator_gain` 即可。
-- 老协议（11-bit）的 12 位力矩字段量程仍是 `i_max·kt·gr`，强凸极电机满力矩时该字段
-  可能饱和；要精确读数用 `telemetry.torque` 或 CYBERBEAST/endpoint。
+- 老协议（11-bit）和 CYBERBEAST 的力矩量程都是 `TORQUE_FS`
+  （`config.mit_tau_max`，默认 5 N·m；0 = 退回 `i_max·kt·gr`）。
 
 ## 6. 备份与恢复
 
@@ -1283,7 +1284,7 @@ rmc --port COM7 call action.enter_dfu_mode
 | 一直超时 | 板子没运行；USB 没枚举成 CDC | 重新上电；看设备管理器 |
 | `没有返回描述符版本信息` | 端口错或收到的是菜单输出 | 用 `descriptor` 看原始返回；只留一个使用者 |
 | 状态 1 未知 ID | 名字错；上位机描述符过期 | `tree`；升级工具 |
-| 状态 4/5/6 | 写只读、读动作、状态不允许 | 看参数手册；`call` 代替 `get`；先回菜单 |
+| 状态 4/5/6 | 写只读、写只写端点、状态不允许 | 看参数手册；先回菜单；动作端点读/写都会执行，优先用 `call` |
 | 状态 7 | 描述符 CRC 变了（刷了描述符有变化的镜像） | 新版工具会自动重下；自己写的长连接/GUI 必须**重连**（链路本身没坏） |
 | 刷完固件后上位机"连接不稳/一直报错" | 同上：旧会话还在用旧 CRC | 重启上位机工具（`rmc` 每次启动都重拉描述符） |
 | 运动突然变得"非常不顺"、电流常打满而转速跟不上 | 关节被机械卡住/顶到机械止挡（`config.p_min/p_max` 默认 0 = 不设行程限位，速度/力矩模式会一直顶）；或联轴器打滑后电气零位失效 | 断电手动确认关节能自由转；然后重跑 `action.calibrate`（实测：R/L/K/T/极对数都没变，但重标后同一位置 0.2 A 就能走，之前 10.5 A 不动） |
@@ -1292,7 +1293,7 @@ rmc --port COM7 call action.enter_dfu_mode
 | `set` 的值和给的不一样 | 被限幅 | 正常，`set` 打印的是实际值 |
 | 串口终端乱码 | 两个程序抢一个串口 | 关掉多余连接，重新上电 |
 | CSP 命令发了但关节完全不动 | ①目标比当前位置更外（界外只有"朝界内"的目标才生效）；②界外冻结生效中，而 `p_des` 与冻结时相同 | ①给一个朝界内的目标；②换一个 `command.p_des` 值（见 CSP 一节） |
-| CSP 大阶跃过冲很大 | `config.accel_limit` 太小（速度设定值被斜率限制拖慢） | 先放开 `accel_limit`（30~100），再考虑动 `pos_gain` |
+| CSP 大阶跃过冲很大 | `config.accel_limit` 太小（速度设定值被斜率限制拖慢） | 先检查并提高 `accel_limit`（当前默认 200），再考虑动 `pos_gain` |
 | 高速跑一段时间后突然卸力、`telemetry.fault=2` | `FAULT_OC`：相电流超过 1.5×`config.i_max`（猛加速或高压纹波） | `action.idle_mode` 清故障；降 `accel_limit` 或确认 `i_max` 与电机匹配 |
 | `telemetry.fault=4` | `FAULT_UV`：母线低于 `config.vbus_uv_trip`（只在门极使能时判定） | 查电源/电池与线束压降；不需要就把它设 0 关掉 |
 | `telemetry.fault=32 / 64` | MOS / 电机过温（`hi + 5 °C`） | 降温；确认 `config.fet_temp_*` / `mot_temp_*` 的阈值合理；NTC 读数明显不对先看 `telemetry.mos_temp` 是否可信 |
@@ -1320,7 +1321,7 @@ rmc --port COM7 call action.enter_dfu_mode
    `telemetry.inertia_break_current`），`config.fric_viscous` ≈ 高速与近零速
    i_q 之差除以速度差；
 3. `config.dither_amp` 从 0.05 起试到 0.1（默认 0.1/300 Hz）；过大会**更差**；
-4. `config.vel_ctrl_noise` 保持 0.05，别往小调。
+4. `config.vel_ctrl_noise` 默认 0.02，别往小调。
 0.1 RPM 时电机只有约 1000 count/s，1% 就是 10 count/s，再叠加传感器噪声和
 0.1 A 级静摩擦 —— **这套机构上 1% 以内的平稳蠕动做不到**，7~16% 已接近极限。
 
@@ -1329,8 +1330,8 @@ rmc --port COM7 call action.enter_dfu_mode
 **参数存在哪？** `0x0807C000`/`0x0807E000` 两页，双份 + CRC32 + 序号；
 写了要 `action.save` 才落盘。
 
-**为什么 `get action.save` 报错？** 动作端点只能执行不能读——否则一次误读就能
-让电机停机。
+**为什么 `get action.save` 会触发动作？** 动作端点的读和写都会执行（兼容 ODrive/JointSDK
+的 `PARAM_READ` 语义）；用 `call` 更清晰，执行前留意 `require` 和副作用。
 
 **为什么 `p_min` 可以单独写？** 正常由 `p_max` 联动；单独写是为了备份恢复，
 限幅仍保证它 ≤ 0。两者构成 `[p_min, p_max]`；`p_max` 写成 0 时 `p_min` 也是 0，
@@ -1339,13 +1340,13 @@ rmc --port COM7 call action.enter_dfu_mode
 
 **LUT 能导出吗？** 不能，隐藏记录。它随配置页保留；换板/整片擦除要重新标定。
 
-**能加多少参数？** 配置记录 256 条、总载荷 4 KB、描述符 64 KB。当前用了 30 条
-配置 + 1 条 LUT（512 B）。超限会在 `make endpoints` 时直接报错。
+**能加多少参数？** 配置记录 256 条、总载荷 4 KB、描述符 64 KB。当前约 115 条
+持久化记录（含 512 B 编码器 LUT 和 2048 B 齿槽 LUT）。超限会在 `make endpoints` 时直接报错。
 
 **保存会磨损 flash 吗？** 每次擦一页（8 KB），只在显式 `action.save` 时发生。
 
-**支持 CAN 吗？** 两套协议，用 `config.can_prot` 选择：`0` = 原有 11-bit 协议，
-`1` = CYBERBEAST（**默认**）。`config.can_baud` 决定速率与物理层（**默认 1000000**
+**支持 CAN 吗？** 三套协议，用 `config.can_prot` 选择：`0` = 原有 11-bit 协议，
+`1` = CYBERBEAST（**默认**），`2` = CANopen。`config.can_baud` 决定速率与物理层（**默认 1000000**
 = Classic 1 Mbit/s）：≤ 1 Mbit/s 为 Classic CAN，> 1 Mbit/s 为 CAN FD（例：
 `can_baud = 5000000` 就是 1M 仲裁 / 5M 数据）。两者都是**下次上电生效**，
 `system.can_prot_active` / `system.can_fd` / `system.can_baud_active` 可核对
