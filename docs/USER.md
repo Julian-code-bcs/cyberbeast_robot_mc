@@ -1271,7 +1271,10 @@ rmc --port COM7 call action.enter_dfu_mode
 是同一个动作，区别只是走了 endpoint，脚本里用更方便。
 
 > ⚠ 别在电机还在转的时候用（门极使能时该动作返回状态 6）。跳 DFU 前固件会先
-> 关栅并等 0.5 s，但这不是给"运行中急停"用的——急停请用 `action.idle_mode`。
+> 关栅、把六路预驱输入（GHS_U/V/W=PA8/9/10，GLS_U/V/W=PB13/14/15）拉低
+> 并等 0.5 s，但这不是给"运行中急停"用的——急停请用 `action.idle_mode`。
+> 进 OpenBootloader（`action.enter_bootloader_mode` / 菜单 `b`）前同样会先关门极
+> 并把六路预驱输入拉低，bootloader 运行期间也保持低电平，避免误触发预驱。
 
 回退到旧固件：旧固件不认识新格式，参数回默认值；在旧固件里保存会覆盖配置页，
 再升回来也回不到新格式的值。回退前先备份。

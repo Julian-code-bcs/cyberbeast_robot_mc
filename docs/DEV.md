@@ -727,13 +727,24 @@ TU 调用，而是 **flash 等待 + ICACHE 未命中（约 2.7 拍/指令）** �
 `action.reset_config` 等 handler **只置 pending 标志**，真正动作在 `run_fsm_slow()`
 执行；handler 里不能直接复位（应答发不出去）。
 
-- `action.reboot`：先请求回 `MENU_MODE` 关门极，延迟后 `NVIC_SystemReset()`；
-  **不动 `_reboot_cookie`**（正常启动它本来就是 42，`!=42 → 再复位` 是启动状态
-  保险）。未保存修改会丢。
-- `action.enter_dfu_mode`：走同一条延迟复位路径，但复位前把 `_reboot_cookie` 写成
-  `0xDEADBEEF`，`early_start_checks()` 延时后 `Jump_To_BOOT()`；与菜单 `d` 同义，
-  要求门极关闭。**装了 OpenBootloader 后这条在本板不可靠**（ROM ISP 起来后被
-  上电复位弹回，DFU 设备不出现），所以刷机只把 CAN OTA 当正式手段。
+- 三条软复位路径（`reboot_pending` / `dfu_pending` / `bootloader_pending`）在
+  `run_fsm_slow()` 里都先请求回 `MENU_MODE`、清 ATIM1 的 MOE 并把
+  `controller.gate_drive_enabled` 置 0，然后调用 `gate_driver_pins_pull_low()`
+  把六路预驱输入（GHS_U/V/W=PA8/PA9/PA10，GLS_U/V/W=PB13/PB14/PB15）切成
+  GPIO 推挽输出并驱动为低，0.5 s 后才 `NVIC_SystemReset()`。**不能只靠复位前
+  写 ODR**：复位会清掉 GPIO 配置，所以 DFU 的 `Jump_To_BOOT()` 在
+  `SetSysClockToHSI()` 之后、跳转之前还会再调用一次该函数；OpenBootloader
+  自己的 `GPIO_Init()` 也必须主动拉低这六脚，并兼容其它型号用作 GLS 输入的
+  PA7/PB0/PB1（不能像旧代码那样把旧板宏 MUX1=PB15=GLS_W 当 GPIO 拉高；旧板
+  MUX2/PC13 在 OpenBootloader 中也不再驱动）。
+- `action.reboot`：走普通复位，**不动 `_reboot_cookie`**（正常启动它本来就是
+  42，`!=42 → 再复位` 是启动状态保险）。未保存修改会丢。
+- `action.enter_dfu_mode`：走 DFU 延迟复位路径，复位前把 `_reboot_cookie` 写成
+  `0xDEADBEEF`，`early_start_checks()` 延时后 `Jump_To_BOOT()`；与菜单 `d`、
+  legacy CAN 特殊命令 `0xFF` 同义（后两者也只在主循环置 `dfu_pending`，不在
+  串口/控制 ISR 里直接复位），要求门极关闭。**装了 OpenBootloader 后这条在本板
+  不可靠**（ROM ISP 起来后被上电复位弹回，DFU 设备不出现），所以刷机只把
+  CAN OTA 当正式手段。
 - `action.enter_bootloader_mode`：cookie 写成 `BOOTLOADER_MAGIC_VALUE`
   （`0xB00710AD`），`0x08000000` 的 OpenBootloader 停在升级模式（CAN Classic
   500 kbit/s、握手 ID `0x128`）；与菜单 `b` 同义，要求门极关闭。
