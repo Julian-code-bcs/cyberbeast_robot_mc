@@ -11,6 +11,10 @@
 - 配置持久化：ID-keyed TLV，双页 ping-pong + CRC32；**OTA 升级只擦 app 区时，
   配置和标定都会保留**。
 
+适配关节模组信息：
+- CBA03手册：https://cyberbeast.feishu.cn/docx/EUvKde8aFomfRhx26PLc6HLCnSc
+- CBA03购买链接：https://e.tb.cn/h.jri24cGq0P2aCrb?tk=5B6k69WASyu
+
 ## 构建
 
 ```bash
