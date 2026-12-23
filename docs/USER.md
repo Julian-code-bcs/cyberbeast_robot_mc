@@ -91,6 +91,15 @@ rmc --usb tree         # vendor interface（fibre，两种模式都能用）
 rmc --interface slcan --channel COM3
 ```
 
+> **开发板 USB 直接升级**（2026-12 起的 bootloader）：`rmc --interface slcan
+> --channel COM7 flash <firmware.bin>`（或默认 slcan 自动找口的
+> `rmc flash <firmware.bin>`）。bootloader 只枚举 CDC-SLCAN（虚拟 CAN，不需要
+> Zadig）；App 的 `config.usb_proto` 需为默认的 SLCAN(1)。App 复位后同一个 COM 口会
+> 重新枚举成 bootloader 的 CDC，rmc 等它回来并完成 SYNC 后再按原来的 CAN 协议擦写
+> 校验跳转，结束后 COM 口回到 App。物理 CANable/PCAN 的升级方式不变。
+> 网页版（`tools/rmc/web`）在新 bootloader 下也支持同样的 USB-CDC 直连升级；旧
+> bootloader 在 bootloader 阶段没有 CDC，网页 OTA 仍请用独立 CANable/适配器。
+
 shell 里读写参数的写法：
 
 ```python

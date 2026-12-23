@@ -708,8 +708,10 @@ TU 调用，而是 **flash 等待 + ICACHE 未命中（约 2.7 拍/指令）** �
   `Source` 才收得到自己的回显。位率只接受与 `config.can_baud`/`can_prot` 匹配的
   码；Classic 下 `Y` 不参与匹配（上位机常固定发 `Y2`/`Y5`）；`C` 清空本次
   `S`/`Y` 请求。SLCAN 模式放宽全局滤波、legacy 由软件过滤节点号；环形缓冲满会
-  丢帧并计数。**进 OpenBootloader 后 App 的 USB 消失，OTA 不能走 SLCAN**，仍需
-  外部 CANable 或总线上另一节点。SLCAN 编解码按 LAWICEL 公开命令集实现，不要
+  丢帧并计数。**进 OpenBootloader 后 App 的 USB 消失，但 OpenBootloader 自己会枚举
+  一个 CDC-only 的 SLCAN 虚拟 CAN 端口（同一 COM 口，见下文 OTA 契约）**，所以 rmc
+  仍可用 `--interface slcan --channel COMx flash ...`；没有跑新 bootloader 的旧板仍
+  需外部 CANable 或总线上另一节点。SLCAN 编解码按 LAWICEL 公开命令集实现，不要
   拷贝 canable2-fw 的 GPL 代码。
 - **rmc**：`tools/rmc/` 是独立可发布包，**PyPI 名 `robotmc`，命令/import 名
   `rmc`**；`tools/mc_ep.py` 是转发 shim（重新导出 `Device`/`EpError`/
@@ -848,6 +850,20 @@ TU 调用，而是 **flash 等待 + ICACHE 未命中（约 2.7 拍/指令）** �
   不要用 `--erase mass`**。刚进 bootloader 后的第一个 erase 可能 ACK 超时，
   需要先重发 SYNC 再重试（`rmc flash`/`recover` 已自动化；手工操作先
   `blcan.py sync`）。
+- **USB CDC-SLCAN 虚拟 CAN**（2026-12 起 bootloader）：bootloader 只枚举 CDC ACM（没有
+  vendor interface），CDC 上跑 App 默认 `usb_proto=1` 的同一 SLCAN 命令集，但帧被直接
+  喂给 OpenBootloader 自己的 CAN 命令层（虚拟 FDCAN 帧源，不经过 FDCAN2 外设，也无需
+  CAN 总线 ACK）。`rmc --interface slcan --channel COMx flash <fw>` 可复用现有 CAN OTA
+  流程；`rmc` 在 App 复位后会等待同一 COM 重新枚举并重试 SYNC。CDC 描述符沿用 App 的
+  VID/PID、芯片 UID 序列号和 CDC interface 0/1，**Windows 实测仍复用同一 COM 口**
+  （COM12，App→bootloader→App 全程）。bootloader 的 SLCAN 只接受 500 kbit/s（S6）和
+  11 位标准 `t` 帧；冷启动的 USB 握手窗口约 1.5 s（`BOOT_USB_GRACE_MS`），主机打开
+  COM（DTR）后则一直等待。**网页版**（`tools/rmc/web`）也按同一机制直连 OTA：进
+  bootloader/GO 后 CDC 断线重枚举，经 `navigator.serial.getPorts()` 取同 VID/PID 的
+  新 `SerialPort` 句柄重试重开（Chrome 的旧句柄会永久 `open()` 失败，最多等 8 s），
+  GO 后的断开按已跳转处理；旧 bootloader 在 bootloader 阶段没有 CDC，网页/rmc
+  直连仍需先换新 bootloader，或使用独立 CANable。调研与实现记录见
+  `docs/research/usb_ota.md`，bootloader 侧说明见其 README。
 - **OTA 闭环验证（发布前必做）**：记录 `config.gr`、`config.m_zero`、
   `system.prefs_sequence` 与某固定角度下的 `telemetry.encoder_raw` → 用客户同款
   流程做真实 OTA → 核对新版本、`system.prefs_loaded=true`、`gr/m_zero`、
